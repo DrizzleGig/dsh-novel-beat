@@ -95,7 +95,7 @@ beat_append(text, operationId, expectedRevision)
 |---|---|---|
 | `beat_plan` | 走到真正的岔路才登记，一章多次调用、每次一个。也用来做「续写检查」。 | `chapter`、`beats`、`append`、`reset`、`forkId` |
 | `beat_next` | 让插件亲手把下一个决策摆给作者，一次只问一个；作者选完由插件自己落账（`origin=author`）。 | `chapter`、`confirmCanon` |
-| `beat_segment` | 登记刚写完的这一段：存快照、算区间与 hash、挂到已拍板的决策上，登记成功回显正文。 | `file`、`decisionIds`、`excerpt`、`fromMarker`、`toMarker` |
+| `beat_segment` | 登记刚写完的这一段：存快照、算区间与 hash、挂到已拍板的决策上，登记成功回显完整正文。**登记前这一段必须已经作为普通助手消息发在对话里**（0.13 起校验，见下）。 | `file`、`decisionIds`、`excerpt`、`fromMarker`、`toMarker` |
 | `beat_revert` | 安全回退：退第 N 段并在它的起点截断正文，这一段和其后所有段一起作废。 | `segment`、`mode`、`confirm` |
 | `beat_fork` | 作者主动插一条岔路（模型漏判时）。 | `text` |
 | `beat_list` | 查账本：全书概览 / 本章决策与选项 / `context:true` 看 canon、未回收义务和最近决策。 | `chapter`、`onlyPending`、`context` |
@@ -128,6 +128,13 @@ beat_append(text, operationId, expectedRevision)
 | `gate-mismatch` | 这一段挂的是别的决策 | 一段只对应它自己那一次拍板 |
 | `cannot-locate` | 回退时按快照定位不到原文 | 一个字都不动，人工处理 |
 | `fork-required` | 作者插的岔路还没被写成决策点 | `beat_plan` 带 `forkId` |
+| `opening-segment-required` | 新章还没登记开场段就问岔路 | 先在对话里发开场正文，再 `beat_segment`（`decisionIds: []` + `excerpt`/markers） |
+| `chat-evidence-required` | 这一段正文还没在对话里出现过 | 先在对话里完整发这一段，再登记 |
+| `chat-evidence-mismatch` | 对话里最近的正文和要登记的不一致 | 文件对 → 重发全文；对话对 → 修正文件里未登记的尾段 |
+| `chat-evidence-consumed` | 这条正文已经登记过另一段 | 新的一段重新发，再登记 |
+| `chat-evidence-out-of-step` | 匹配到的正文早于拍板/登记边界 | 在当前步骤重新展示这一段 |
+| `chat-evidence-subagent` | 子代理会话里的正文进不了作者主会话 | 由主会话展示并登记 |
+| `chat-evidence-unavailable` | 宿主导不到当前会话正文 | 恢复后会重试；或用 `DSH_NOVEL_BEAT_VISIBLE_BODY=0` 显式回退 |
 | `use-beat-next` | 有提问服务时调了 `beat_decide` | 改用 `beat_next` |
 | `PENDING_DECISIONS` / `CONTINUATION_CHECK` | 闸门拦写正文 | 先拍板 / 先回答续写检查 |
 

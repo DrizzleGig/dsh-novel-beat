@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.13.0 — 2026-12-03 · 正文生成即展示（未发布）
+
+**范围说明：** 只改一件事——「逐段生成 → 决策点暂停 → 选择续写 → 章末合并」中间被隐藏的正文，现在每一段一生成就出现在对话里。真书实测（小说工作区《霸王曹昂》第001章）里，55 条助手消息只有最后 1 条带可见文字，正文全部经由 `write`/`edit` 的工具参数落地，作者在过程中读不到。
+
+### 新增
+
+- **展示凭据（display receipt）**：`beat_segment` / `beat_append` 登记前会读当前会话的 surface 消息，要求这一段正文已经作为普通助手消息完整出现；通过后把 `{ messageId, messageIndex, textBlockIndices, normalization, displayHash }` 随段落入账。凭据由宿主生成，模型不能自称「已展示」。
+- **失败码**：`chat-evidence-required` / `chat-evidence-mismatch` / `chat-evidence-consumed` / `chat-evidence-out-of-step` / `chat-evidence-unavailable` / `chat-evidence-subagent`；`opening-segment-required` 拦住「没登记开场段就问第一个岔路」。
+- **改与退同步**：`beat_revert` 后退回重写，也要求先在对话里重发这一段再登记。
+- **对话内段落卡**：`tool.call.toolview` 注册 `beat_segment` / `beat_append` 两个视图。工具组被折叠或回放只剩工具卡时，作者仍能按顺序读到每段全文；`preparing` 阶段显示「正在写本段…」，不把残缺参数算作展示。
+- **开关**：`DSH_NOVEL_BEAT_VISIBLE_BODY=0` 显式回退到旧行为（只登记、不校验展示）。默认开启。
+
+### 变更
+
+- `beat_segment` 成功结果不再把正文截到 600 字，返回完整这一段的正文与 `displayReceipt`。
+- `beat_segment` 允许为新章创建账本（`create: true`），配合「先登记开场段」的新节奏；开场段仍不写正文文件。
+- `beat_plan` / `beat_next` 在没有会话上下文（工具层单测直接调用）时不套生产用的开场闸。
+- 会话读取首选 `session.deriveMessages()`；投影缺失时回退到 surface 节点 + 原始 `assistant/message` 事件，不读会话文件、不遍历全部 agent。
+
+### 测试
+
+- `node --test`：**439/439**（新增 `test/visibility.test.mjs` 12 项：提取/归一化/消耗/越界/子代理/未展示拒绝/开场闸/append 闸/全文回显/会话适配回退；`client.test.mjs` 新增段落工具视图 1 项）。
+- `npm run check` 覆盖新增 `lib/visibility.js`。
+
+### 已知边界
+
+- surface 只能证明正文进入了助手消息通道，不能证明浏览器已绘制或作者已经读到；这条承诺写在验收口径里。
+- 没有做 `beat_segment` 的 `operationId` 幂等重放（Codex 设计方案第 2 节建议；本轮未实施，记为下个补丁的已知问题）。
+- 没有修「登记期间正文被外部改写」的锁外读取竞态（同上，已记录）。
+- 真书 UI 验收（四段正文、三次拍板、收起工具组后仍可见）尚未执行；本轮只做了单测与宿主重载检查。
+
+
 ## 0.12.4 — 2026-11-30 · README 发现性补丁
 
 - README 增加「和其他小说工具的区别」段与选型页链接；首屏未改。

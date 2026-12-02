@@ -1,16 +1,27 @@
 # dsh-novel-beat｜拍板
 
-[![npm version](https://img.shields.io/npm/v/dsh-novel-beat)](https://www.npmjs.com/package/dsh-novel-beat)
-[![license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/DrizzleGig/dsh-novel-beat/blob/main/LICENSE)
-[![stars](https://img.shields.io/github/stars/DrizzleGig/dsh-novel-beat)](https://github.com/DrizzleGig/dsh-novel-beat/stargazers)
+[![npm](https://img.shields.io/npm/v/dsh-novel-beat.svg)](https://www.npmjs.com/package/dsh-novel-beat)
+[![license](https://img.shields.io/npm/l/dsh-novel-beat.svg)](https://github.com/DrizzleGig/dsh-novel-beat/blob/main/LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/DrizzleGig/dsh-novel-beat.svg?style=social)](https://github.com/DrizzleGig/dsh-novel-beat/stargazers)
 
 **关键剧情由作者决定，长篇账本负责留痕。**
 
 拍板识别会改变故事走向的分叉，记录选定方向、相关事实与后续义务。它服务于作者已有的写作流程，不替作者生成整章正文。
 
-**版本口径：** 本文件描述 **0.12.4**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
+**版本口径：** 本文件描述 **0.13.0**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
 
-## 本版本（v0.12.4）
+## 本版本（v0.13.0）
+
+**逐段生成，逐段可见。** 之前「写一段 → 决策点暂停 → 按选择续写 → 章末合并」时，决策点之间的正文只存在于工具的写入参数里，作者在对话中读不到。0.13.0 把展示变成登记的前置条件：
+
+- 每段正文先生成一条普通助手消息（完整正文，不加摘要、不写代码围栏），再写文件或 `beat_append` 登记；
+- `beat_segment` / `beat_append` 登记前核对当前会话里确实出现过这段正文，通过后才把「展示凭据」随段落入账；没展示、内容不一致、同一条消息重复用、正文早于拍板边界，都会被明确拒绝（`chat-evidence-*`）。
+- 新章没登记开场段就问第一个岔路会被拒（`opening-segment-required`）；开场段本身也要求先展示。
+- 对话里的 `beat_segment` / `beat_append` 卡片会完整铺开这一段正文（工具组折叠或回放时仍可读），不再只显示账本 id。
+- 回退重写也走同一条规则：先在对话里重发这一段，再改文件、再登记。
+- 想回到旧行为：`DSH_NOVEL_BEAT_VISIBLE_BODY=0`（默认开启）。
+
+**边界写准：** 凭据只能证明这段正文进入了助手消息通道，不能证明浏览器已经绘制或作者已经读完全文；它约束的是「不许把工具参数冒充成作者已经看到」。
 
 0.12.0 重制右栏「拍板台」：分镜卡网格、分段页签、胶囊筛选、四格详情（你当时怎么定的 / 为什么停在这里 / 走向 A / 走向 B）、六套可切换底色（宣纸/米白/灰白/青瓷/淡雾/夜墨）；状态差分等账本表达改成故事语言，界面不再出现内部键与数字增减。功能块与信息架构不变，0.11.0 的作者自定拍板与 voice 写法基线保留。
 
@@ -263,14 +274,14 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 | 项目 | 内容 |
 |---|---|
 | 包名 / 中文名 | dsh-novel-beat / 拍板 |
-| 本版版本 | 0.11.0（发布版；以官方 registry 为准） |
+| 本版版本 | 0.13.0（发布版；以官方 registry 为准） |
 | 运行环境 | DeepSeek Harness |
 | 默认 / 实验工具 | 11 / 13（实验默认关闭） |
 | 账本格式 | `schemaVersion`: 3 |
 | 账本版本 | `book.revision`，成功提交时递增 |
 | 默认状态 | 关闭 |
 | 独立运行 | 支持 |
-| 本地测试 | `npm test`：423/423 |
+| 本地测试 | `npm test`：439/439 |
 
 ### 工具与集成
 
@@ -308,6 +319,8 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 
 ## 版本状态
 
+- **0.13.0**：段落正文生成即展示；登记前核对对话里确实出现过这一段（展示凭据），新章开场段前置，对话内段落卡，全文回显不再截断；`DSH_NOVEL_BEAT_VISIBLE_BODY=0` 可回退。
+- **0.12.4**：README 发现性补丁；无运行时代码变更。
 - **0.11.0**：作者自定拍板、voice 选项写法基线、右栏视觉重做；包含 0.10.0 状态差分闸门与 0.10.1 成对回退事务；段落循环默认关闭。
 - **0.9.2**：npm 上一发布版及 GitHub Release v0.9.2。
 - **0.9.1**：文档修正，功能与 0.9.0 相同。

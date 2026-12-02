@@ -477,3 +477,39 @@ test('回退 sheet 显示版本/hash/成对快照；Enter/Space 原生按钮可�
   assert.equal(blockedConfirm.props.disabled, true)
   assert.equal(refreshed, true)
 })
+
+test('段落工具视图：成功铺开全文（不截断）、preparing 只占位、失败显示恢复提示', () => {
+  const components = makeModule().__test
+  const BeatSegmentToolView = components.BeatSegmentToolView
+  assert.equal(typeof BeatSegmentToolView, 'function', '段落工具视图没暴露')
+
+  const long = '这一段正文。'.repeat(120)
+  const ok = BeatSegmentToolView({
+    phase: 'result',
+    toolName: 'beat_segment',
+    block: {
+      content: [{ type: 'text', text: JSON.stringify({ ok: true, text: long, segment: { seq: 3, chars: long.length } }) }],
+      isError: false,
+    },
+  })
+  const okText = virtualText(ok)
+  assert.ok(okText.includes('第 3 段'), '标题带段号')
+  assert.ok(okText.includes('已入段落账本'), '标题说明已登记')
+  assert.ok(okText.includes(long), '超过 600 字也完整铺开，不截断')
+
+  const preparing = BeatSegmentToolView({
+    phase: 'preparing',
+    toolName: 'beat_append',
+    block: { args: { text: (key) => (key === 'text' ? '已经流出来的半段' : undefined) } },
+  })
+  const preparingText = virtualText(preparing)
+  assert.ok(preparingText.includes('正在写本段'), 'preparing 阶段是占位，不算登记成功')
+  assert.ok(preparingText.includes('已经流出来的半段'), '流式参数也能读出来')
+
+  const failed = BeatSegmentToolView({
+    phase: 'result',
+    toolName: 'beat_segment',
+    block: { content: [{ type: 'text', text: '请先在对话里展示这一段再登记。' }], isError: true },
+  })
+  assert.ok(virtualText(failed).includes('请先在对话里展示这一段再登记。'), '错误原文要显示给作者')
+})

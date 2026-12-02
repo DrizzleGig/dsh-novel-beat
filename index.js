@@ -33,6 +33,73 @@ import { dirname, join as joinPath } from 'node:path'
 export const inject = ['tools', 'commands', 'workingDirectory', 'agents']
 
 const SEGMENT_LOOP_ENABLED = process.env.DSH_NOVEL_BEAT_SEGMENT_LOOP === '1'
+/**
+ * 0.13：正文可见性校验。默认开启；`DSH_NOVEL_BEAT_VISIBLE_BODY=0` 是作者显式回滚口。
+ * 关掉后回到旧行为：只登记、不校验「作者是不是已经在对话里看到这一段」。
+ */
+const VISIBLE_BODY_ENABLED = process.env.DSH_NOVEL_BEAT_VISIBLE_BODY !== '0'
+
+/**
+ * 从当前会话取「作者看到的助手消息」。
+ * 首选 session.deriveMessages()（公开的派生历史）；个别会话的事件需要未安装的投影时它会抛错，
+ * 这时退回 surface.nodes + 原始事件：只取 append 的 assistant/message，不碰工具结果与推理。
+ */
+export function sessionMessages(session) {
+  if (typeof session?.deriveMessages === 'function') {
+    try {
+      const messages = session.deriveMessages()
+      if (Array.isArray(messages)) return messages
+    } catch {
+      // 投影缺失等情况下走下面的原始事件回退。
+    }
+  }
+  const log = Array.isArray(session?.log) ? session.log : null
+  if (!log) return null
+  const base = Number.isInteger(session?.surface?.baseSeq) ? session.surface.baseSeq : 0
+  const nodes = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : null
+  const pick = (event) => {
+    if (!event || event.type !== 'assistant/message') return null
+    if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return null
+    const message = event.data?.message
+    if (!message || message.role !== 'assistant') return null
+    return message
+  }
+  const out = []
+  if (nodes) {
+    for (const seq of nodes) {
+      const message = pick(log[seq - base] ?? log[seq])
+      if (message) out.push(message)
+    }
+    return out
+  }
+  for (const event of log) {
+    const message = pick(event)
+    if (message) out.push(message)
+  }
+  return out
+}
+
+/**
+ * 把当前会话的 surface 消息收敛成可核验的展示快照。
+ * 只读、只在工具执行时调用一次；读不到就返回 null，由工具层拒绝登记。
+ */
+export function displaySnapshot(session) {
+  const messages = sessionMessages(session) ?? []
+  return {
+    sessionId: session?.id ?? null,
+    origin: session?.header?.origin ?? null,
+    messages: messages.map((message) => ({
+      id: typeof message?.id === 'string' ? message.id : null,
+      role: message?.role ?? null,
+      sourceKind: message?.source?.kind ?? null,
+      content: Array.isArray(message?.content)
+        ? message.content.map((block) => (block?.type === 'text'
+          ? { type: 'text', text: String(block.text ?? '') }
+          : { type: block?.type ?? 'unknown' }))
+        : [],
+    })),
+  }
+}
 
 /** 插件版本以 package.json 为准（发布时只改一处）。 */
 let VERSION = '0.0.0'
@@ -49,6 +116,10 @@ const SYSTEM_RULES = [
   '',
   '这一会话由作者开启了"遇到岔路先问、答完接着写"的硬规则，插件在引擎层执行它：',
   '',
+  ...(VISIBLE_BODY_ENABLED ? [
+    '0. **正文生成即展示（硬规则）**：每一段正文生成时，先在对话里以普通助手消息把这一段完整发出来——就是正文本身，不加摘要、不写代码围栏、不夹解释；然后才写正文文件或调 `beat_append` 登记。登记前不得进入下一个决策点，也不许等章末合并后再展示。',
+    '   插件会核对：这段正文没有先出现在对话里，登记会被拒（`chat-evidence-required` / `chat-evidence-mismatch`）。正文只塞进 `write` / `edit` / `beat_append` 的参数里，作者在对话里看不到，就算违规。',
+  ] : []),
   SEGMENT_LOOP_ENABLED
     ? '1. segment-loop 章的节奏是**追加一个自然段 → `beat_plan` 检查 → 有岔路就 `beat_next` 问作者 → 作者选择对应的下一段再追加**；每个工具调用都用最新 revision。'
     : '1. 节奏是**写一段 → 遇到岔路 → 问一次 → 按答案接着写 → 登记这一段 → 再问下一个**。',
@@ -118,17 +189,20 @@ const SKILL = {
     '',
     '## 一章的节奏（必须按这个走）',
     '',
+    ...(VISIBLE_BODY_ENABLED ? [
+      '0. **正文生成即展示** — 每一段正文先在对话里完整发出来（普通助手消息，正文本身，不加摘要、不写代码围栏），再落文件或登记。没登记开场段之前 `beat_plan` / `beat_next` 会被拒（`opening-segment-required`）；登记时对话里没有这段正文会被拒（`chat-evidence-*`）。',
+    ] : []),
     '1. **看账本** — `beat_list(context:true)`：拿全书 canon、未回收义务、最近决策。写下一章前必看。',
     SEGMENT_LOOP_ENABLED
-      ? '2. **先写开场** — 直接用 `beat_append` 追加这一章开头的一个自然段；该段也必须通过后续续写检查。'
-      : '2. **先写开场** — 直接写这一章开头那一段（还没遇到岔路的部分）。这一步允许，也建议：作者想看到内容，再决定岔路。',
+      ? '2. **先写开场** — 先在对话里把这一章开头的一个完整自然段发出来；然后用 `beat_append` 追加这一段（text 与刚发的正文一字不差）；该段也必须通过后续续写检查。'
+      : '2. **先写开场** — 先在对话里把这一章开头的正文完整发出来（作者要看到内容，再决定岔路）；再写进正文文件，然后用 `beat_segment` 登记（decisionIds: []，用 excerpt 或 fromMarker/toMarker 指定范围）。',
     SEGMENT_LOOP_ENABLED
       ? '3. **遇到第一个岔路** — `beat_plan(dir, book, chapter, beats)` 只登记**这一个**决策点（一次一个；多给会被拒），给 2–4 个真分叉；每个选项写 `impact` 和 `changes`（entity / key / from / to / evidence），不同选项的 `changes` 必须不同。'
       : '3. **遇到第一个岔路** — `beat_plan` 只提交一个候选 gate：稳定 entity/key/from/to、精确 EvidenceRef、reason/confidence；给 2–4 个选项，每项必须写 action、costs、outcomes、informationGain、risks、changes。差分必须真实不同，不能只换措辞或省略代价后果。',
     '4. **问一次** — `beat_next`：插件亲手把**一个**决策摆给作者并等回答。不要一次问三个，也不要自己替作者选。',
     SEGMENT_LOOP_ENABLED
-      ? '5. **按答案续写** — 作者选择后，只生成与选择对应的下一段，调用 `beat_append` 登记；未登记前 `beat_next` 不会发下一个问题。'
-      : '5. **按答案接着写这一段** — 写完用 `beat_segment` 登记（挂到刚拍板的决策上，存快照 + hash）。',
+      ? '5. **按答案续写** — 作者选择后，只生成与选择对应的下一段：先在对话里把这一段完整发出来，再调用 `beat_append` 登记；未登记前 `beat_next` 不会发下一个问题。'
+      : '5. **按答案接着写这一段** — 先在对话里把这一段完整发出来，再写进正文文件，再用 `beat_segment` 登记（挂到刚拍板的决策上，存快照 + hash）。',
     SEGMENT_LOOP_ENABLED
       ? '5b. **续写检查** — 每次追加后、下一次追加前都回答"后面还有没有真岔路"：'
       : '   没登记之前 `beat_next` 会拒发下一个（`segment-required`）——这就是"写一段再问下一个"的闸。',
@@ -150,8 +224,8 @@ const SKILL = {
     '',
     '- 只是错字、语序、环境描写：`beat_adjust`（不改变故事状态，不用问作者）。',
     SEGMENT_LOOP_ENABLED
-      ? '- segment-loop 段落写错了：用 `beat_revert` 回退目标段及其后缀，再用新 operationId 通过 `beat_append` 重写；不要手改 artifact。'
-      : '- 写错了、作者说"这一段不行、重写"：`beat_revert`（退第 N 段 = 正文截到它的起点，这一段和它后面所有段一起作废；返回的话就是让模型从哪重写）。作者也可以自己敲 `/beat revert`。',
+      ? '- segment-loop 段落写错了：用 `beat_revert` 回退目标段及其后缀，再在对话里重新发这一段，以新 operationId 通过 `beat_append` 重写；不要手改 artifact。'
+      : '- 写错了、作者说"这一段不行、重写"：`beat_revert`（退第 N 段 = 正文截到它的起点，这一段和它后面所有段一起作废；返回的话就是让模型从哪重写）；重写时先在对话里重新发这一段，再改文件、再登记。作者也可以自己敲 `/beat revert`。',
     '- 作者改主意但没写错：`beat_adjust` 的 `waive` / `supersede`，必须写 reason。',
     '',
     '## 作者插的岔路',
@@ -164,6 +238,9 @@ const SKILL = {
     '',
     '- 不先写完再补问；不攒一批决策点一次问完。',
     '- 不用环境描写凑决策点；不为凑数拆节点。',
+    ...(VISIBLE_BODY_ENABLED ? [
+      '- 正文不许只出现在工具参数里：先在对话里发这一段，再登记；上一段没登记就不写下一段，也不问下一个岔路。',
+    ] : []),
     SEGMENT_LOOP_ENABLED
       ? '- 不静默覆盖正文或段落 artifact；segment-loop 内容要按"改与退"回退后重写。'
       : '- 不静默覆盖已经写过的正文；要改就按"改与退"走。',
@@ -268,6 +345,25 @@ export async function apply(ctx) {
   const agents = ctx.get('agents')
   const systemPrompt = ctx.get('systemPrompt')
   const userQuestions = ctx.get('userQuestions')
+  // 0.13：正文可见性校验读的是当前会话的 surface 消息（只读，不落盘）。
+  const sessions = ctx.get('sessions')
+  if (VISIBLE_BODY_ENABLED && !sessions?.get) {
+    console.warn('[novel-beat] 宿主没有 sessions 服务：正文可见性校验读不到会话，段落登记会被拒（chat-evidence-unavailable）。可用 DSH_NOVEL_BEAT_VISIBLE_BODY=0 显式回退。')
+  }
+  const visibility = {
+    enabled: VISIBLE_BODY_ENABLED,
+    read(exec) {
+      const id = exec?.agent?.id
+      if (!id) return null
+      try {
+        const session = sessions?.get?.(id)
+        if (!session) return null
+        return displaySnapshot(session)
+      } catch {
+        return null
+      }
+    },
+  }
   // beat_next 用这个亲手问作者；拿不到服务就退化成"模型自己问 + beat_decide 落账"。
   const ask = typeof userQuestions?.ask === 'function'
     ? (request) => userQuestions.ask(request)
@@ -521,6 +617,7 @@ export async function apply(ctx) {
     askAvailable: Boolean(ask),
     segmentLoop: SEGMENT_LOOP_ENABLED,
     voiceProvider,
+    visibility,
   })) {
     ctx.effect(() => ctx.tools.register(definition, {
       when: (context) => effectiveOn(ctx, modeCache.get(sessionKey(context)) === true, sessionKey(context)),

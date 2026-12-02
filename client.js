@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     // 版本号只在这里出现一次；test/client-version.test.mjs 会核对它和 package.json 一致。
-    const PLUGIN_VERSION = '0.12.4'
+    const PLUGIN_VERSION = '0.13.0'
 
     // Keep this contract in sync with lib/remote-contract.js. It is duplicated
     // because this browser factory cannot import a relative Host module.
@@ -2869,13 +2869,98 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       }, [h(FlagIcon, { key: 'icon', size: 11 }), '拍板台'])
     }
 
+    /**
+     * 0.13：把「这一段正文」直接铺在对话里。
+     * 主路径仍然是助手正文；这张卡是兜底：工具组被折叠、回放只剩工具卡时，
+     * 作者仍然能按顺序读到每段正文，而不是只看到账本 id。
+     */
+    function BeatSegmentToolView(props) {
+      const { phase, block, toolName } = props
+      let text = ''
+      let error = null
+      let segment = null
+      if (phase === 'result') {
+        const content = Array.isArray(block?.content) ? block.content : []
+        const raw = content.filter((item) => item?.type === 'text').map((item) => item.text ?? '').join('')
+        if (raw) {
+          try {
+            const value = JSON.parse(raw)
+            if (value && typeof value === 'object') {
+              if (typeof value.text === 'string') text = value.text
+              if (value.ok === false) error = String(value.message ?? value.error?.message ?? '登记没有成功')
+              if (value.segment && typeof value.segment === 'object') segment = value.segment
+            }
+          } catch {
+            text = raw
+          }
+        }
+        if (block?.isError === true && !error) error = raw || '登记没有成功'
+      } else {
+        const args = block?.args
+        if (args && typeof args.text === 'function') {
+          try { text = String(args.text('text') ?? '') } catch { text = '' }
+        }
+      }
+
+      const chars = Array.isArray(text) ? text.length : String(text ?? '').length
+      const seq = Number.isInteger(segment?.seq) ? segment.seq : null
+      const failed = Boolean(error)
+      const muted = 'color-mix(in srgb, currentColor 56%, transparent)'
+      const line = 'color-mix(in srgb, currentColor 14%, transparent)'
+      const pendingLabel = toolName === 'beat_append' ? '正在写本段…' : '正在登记本段…'
+      const title = failed
+        ? `${toolName === 'beat_append' ? '段落' : '段落'}没有登记`
+        : phase === 'result'
+          ? `${seq ? `第 ${seq} 段` : '本段'} · ${chars} 字 · 已入段落账本`
+          : pendingLabel
+      return h('div', {
+        style: {
+          margin: '6px 0 8px',
+          padding: '9px 12px 10px',
+          border: `1px solid ${line}`,
+          borderLeft: `2px solid ${failed ? 'color-mix(in srgb, #c2452d 70%, transparent)' : 'color-mix(in srgb, currentColor 35%, transparent)'}`,
+          borderRadius: 8,
+          background: 'color-mix(in srgb, currentColor 3%, transparent)',
+          color: 'inherit',
+        },
+      }, [
+        h('div', {
+          key: 'head',
+          style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: text ? 6 : 0, fontSize: 11.5, color: muted },
+        }, [
+          h('span', { key: 'dot', style: {
+            width: 5, height: 5, borderRadius: '50%', flex: 'none',
+            background: failed ? '#c2452d' : phase === 'result' ? '#2e7d6b' : muted,
+          } }),
+          h('span', { key: 'title', style: { color: failed ? 'color-mix(in srgb, #c2452d 80%, currentColor)' : 'inherit' } }, title),
+          h('span', { key: 'spacer', style: { flex: 1 } }),
+          phase !== 'result' ? h('span', { key: 'hint', style: { color: muted } }, '登记成功后会在这里显示全文') : null,
+        ]),
+        text ? h('div', {
+          key: 'body',
+          style: {
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+            fontSize: 14,
+            lineHeight: 1.9,
+            fontFamily: '"Songti SC","Noto Serif SC",Georgia,serif',
+            color: failed ? muted : 'inherit',
+          },
+        }, text) : null,
+        failed ? h('div', {
+          key: 'error',
+          style: { marginTop: 6, fontSize: 11.5, lineHeight: 1.6, color: 'color-mix(in srgb, #c2452d 82%, currentColor)' },
+        }, error) : null,
+      ])
+    }
+
     const TAB_ID = 'dsh-novel-beat-panel'
     const TAB_KIND = 'novel-beat'
     const TAB_TITLE = '拍板台'
 
     return {
       __test: typeof globalThis !== 'undefined' && globalThis.__NOVEL_BEAT_TEST__ === true
-        ? { BeatDecisionDetail, BeatRewindSheet }
+        ? { BeatDecisionDetail, BeatRewindSheet, BeatSegmentToolView }
         : undefined,
       inject: ['slots', 'remote'],
       async apply(ctx) {
@@ -2908,6 +2993,15 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
             sessionId: props?.sessionId ?? props?.session?.sessionId,
             remote,
           }),
+        ))
+        // 0.13：段落卡片。主路径是助手正文，这里兜底「工具组折叠 / 回放只剩工具卡」。
+        ctx.slots.inject('tool.call.toolview', () => ctx.slots.register(
+          { name: 'tool.call.toolview', key: 'beat_segment' },
+          BeatSegmentToolView,
+        ))
+        ctx.slots.inject('tool.call.toolview', () => ctx.slots.register(
+          { name: 'tool.call.toolview', key: 'beat_append' },
+          BeatSegmentToolView,
         ))
 
         // 右栏「拍板台」：官方 sidebarRight 槽位。没有这个宿主的 profile
