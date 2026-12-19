@@ -8,11 +8,11 @@
 
 拍板识别会改变故事走向的分叉，记录选定方向、相关事实与后续义务。它服务于作者已有的写作流程，不替作者生成整章正文。
 
-**版本口径：** 本文件描述 **0.13.2**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
+**版本口径：** 本文件描述 **0.13.3**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
 
-## 本版本（v0.13.2）
+## 本版本（v0.13.3）
 
-[正文回退与账本修复](./CHANGELOG.md)
+修复 DSH 桌面端把带参数的 `/beat` 指令作为普通消息发送的问题。见[更新记录](./CHANGELOG.md)。
 
 ### v0.13.0 起的逐段展示
 
@@ -100,23 +100,23 @@
 
 拍板默认关闭。安装后，在重要剧情节点启用即可。
 
-### 1. 安装 v0.13.2
+### 1. 安装 v0.13.3
 
 需要 DeepSeek Harness。拍板可以独立安装，其他小说插件均为可选。
 
 **从 npm 安装：**
 
 ```bash
-dsh plugin --profile web add dsh-novel-beat@0.13.2
+dsh plugin --profile web add dsh-novel-beat@0.13.3
 ```
 
 **或固定到 GitHub 标签：**
 
 ```bash
-dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.2"
+dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 ```
 
-web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harness。不带版本号会跟随 npm latest；GitHub main 与本地源码不是固定发布版。
+以上命令适用于 web 配置。桌面版请在应用内的「插件」页面安装或升级 `dsh-novel-beat`。不带版本号会跟随 npm latest；GitHub main 与本地源码不是固定发布版。
 
 ### 2. 开启拍板
 
@@ -216,7 +216,7 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 └── quarantine.json   # 恢复失败时的只读隔离标记（如出现）
 ```
 
-0.13.2 使用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
+0.13.3 使用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
 
 - **本地保存**：插件不主动上传正文；模型请求仍由 DSH 与已配置服务处理。
 - **成对事务**：回退把正文与账本当一对处理：先写事务日志和双快照，再原子替换并回读 hash；恢复失败会隔离该书，只读查看、禁止继续写。
@@ -278,14 +278,14 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 | 项目 | 内容 |
 |---|---|
 | 包名 / 中文名 | dsh-novel-beat / 拍板 |
-| 本版版本 | 0.13.2（以官方 registry 为准） |
+| 本版版本 | 0.13.3（以官方 registry 为准） |
 | 运行环境 | DeepSeek Harness |
 | 默认 / 实验工具 | 11 / 13（实验默认关闭） |
 | 账本格式 | `schemaVersion`: 3 |
 | 账本版本 | `book.revision`，成功提交时递增 |
 | 默认状态 | 关闭 |
 | 独立运行 | 支持 |
-| 本地测试 | `npm test`：450/450 |
+| 本地测试 | `npm test`：451/451 |
 
 ### 工具与集成
 
@@ -323,6 +323,7 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 
 ## 版本状态
 
+- **0.13.3** [DSH 桌面指令参数兼容修复](./CHANGELOG.md)
 - **0.13.2** [正文回退与账本修复](./CHANGELOG.md)
 - **0.13.1** 文档修正。
 - **0.13.0**：段落正文生成即展示；登记前核对对话里确实出现过这一段（展示凭据），新章开场段前置，对话内段落卡，全文回显不再截断；`DSH_NOVEL_BEAT_VISIBLE_BODY=0` 可回退。

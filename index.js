@@ -639,6 +639,8 @@ export async function apply(ctx) {
   if (commands?.register) {
     ctx.effect(() => commands.register({
       name: 'beat',
+      // DSH 桌面仅对声明了 input 的命令接收参数，否则整行会作为普通消息发送。
+      input: { hint: 'on | off | status | voice [auto|off] | body [路径|reset] | list [章号] | revert [段号] | fork <问题>' },
       description: '拍板模式：/beat on、/beat off、/beat status、/beat voice [auto|off]、/beat body [路径|reset]、/beat list [章]、/beat revert [段号]、/beat fork <要决定什么>',
       handler: async (invocation) => {
         const raw = String(invocation?.rawInput ?? '')

@@ -41,6 +41,20 @@ function fakeContext(dir) {
   return { ctx, tools, commands, skills };
 }
 
+test('DSH 桌面能识别带参数的 /beat，默认状态和显式 status 一致', async (t) => {
+  const { ctx, commands } = fakeContext(await tempDir(t));
+  await apply(ctx);
+  const beat = commands.find(({ name }) => name === 'beat');
+  assert.equal(typeof beat.input?.hint, 'string', '未声明 input 的指令带参数时会被 DSH 当作普通消息');
+  for (const name of ['status', 'list', 'revert']) {
+    assert.match(beat.input.hint, new RegExp('\\b' + name + '\\b'));
+  }
+  const agent = { id: 'desktop-session' };
+  const status = await beat.handler({ agent, rawInput: ' status' });
+  assert.equal(status.kind, 'success');
+  assert.deepEqual(await beat.handler({ agent, rawInput: '' }), status);
+});
+
 test('apply 注册 11 个工具与 /beat 命令；技能只在该会话开启后出现', async (t) => {
   const dir = await tempDir(t);
   const { ctx, tools, commands, skills } = fakeContext(dir);
