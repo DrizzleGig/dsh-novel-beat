@@ -8,9 +8,13 @@
 
 拍板识别会改变故事走向的分叉，记录选定方向、相关事实与后续义务。它服务于作者已有的写作流程，不替作者生成整章正文。
 
-**版本口径：** 本文件描述 **0.13.0**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
+**版本口径：** 本文件描述 **0.13.2**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
 
-## 本版本（v0.13.0）
+## 本版本（v0.13.2）
+
+[正文回退与账本修复](./CHANGELOG.md)
+
+### v0.13.0 起的逐段展示
 
 **逐段生成，逐段可见。** 之前「写一段 → 决策点暂停 → 按选择续写 → 章末合并」时，决策点之间的正文只存在于工具的写入参数里，作者在对话中读不到。0.13.0 把展示变成登记的前置条件：
 
@@ -96,20 +100,20 @@
 
 拍板默认关闭。安装后，在重要剧情节点启用即可。
 
-### 1. 安装 v0.12.3
+### 1. 安装 v0.13.2
 
 需要 DeepSeek Harness。拍板可以独立安装，其他小说插件均为可选。
 
 **从 npm 安装：**
 
 ```bash
-dsh plugin --profile web add dsh-novel-beat@0.12.3
+dsh plugin --profile web add dsh-novel-beat@0.13.2
 ```
 
 **或固定到 GitHub 标签：**
 
 ```bash
-dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.12.3"
+dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.2"
 ```
 
 web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harness。不带版本号会跟随 npm latest；GitHub main 与本地源码不是固定发布版。
@@ -212,7 +216,7 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 └── quarantine.json   # 恢复失败时的只读隔离标记（如出现）
 ```
 
-0.11.0 使用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
+0.13.2 使用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
 
 - **本地保存**：插件不主动上传正文；模型请求仍由 DSH 与已配置服务处理。
 - **成对事务**：回退把正文与账本当一对处理：先写事务日志和双快照，再原子替换并回读 hash；恢复失败会隔离该书，只读查看、禁止继续写。
@@ -274,14 +278,14 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 | 项目 | 内容 |
 |---|---|
 | 包名 / 中文名 | dsh-novel-beat / 拍板 |
-| 本版版本 | 0.13.0（发布版；以官方 registry 为准） |
+| 本版版本 | 0.13.2（以官方 registry 为准） |
 | 运行环境 | DeepSeek Harness |
 | 默认 / 实验工具 | 11 / 13（实验默认关闭） |
 | 账本格式 | `schemaVersion`: 3 |
 | 账本版本 | `book.revision`，成功提交时递增 |
 | 默认状态 | 关闭 |
 | 独立运行 | 支持 |
-| 本地测试 | `npm test`：439/439 |
+| 本地测试 | `npm test`：450/450 |
 
 ### 工具与集成
 
@@ -313,16 +317,18 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 - 0.11.0 只向 schema v3 追加可选字段，旧账本无这些字段时按"中性/未接入"处理，不触发迁移失败。
 - voice 不可用、超时、旧档、无确认档案：`voiceGuidance.available=false`，选项按中性生成，流程不中断。
 - 段落循环工具默认不注册；`segment-loop` 章与 legacy 章不得混用同一种写法。
-- 面板只读；`beat_verify` 是写作流程中的核对入口，会记录核对状态。
+- 面板支持确认后回退和改选。`beat_verify` 是写作流程中的核对入口，会记录核对状态。
 
 更多信息见 [工具文档](./docs/tools.md)、[集成契约](./docs/contract.md)、[编排适配说明](./docs/conductor-adapter.md) 与 [v0.8 实现说明](./docs/v0.8.0-implementation.md)。
 
 ## 版本状态
 
+- **0.13.2** [正文回退与账本修复](./CHANGELOG.md)
+- **0.13.1** 文档修正。
 - **0.13.0**：段落正文生成即展示；登记前核对对话里确实出现过这一段（展示凭据），新章开场段前置，对话内段落卡，全文回显不再截断；`DSH_NOVEL_BEAT_VISIBLE_BODY=0` 可回退。
 - **0.12.4**：README 发现性补丁；无运行时代码变更。
 - **0.11.0**：作者自定拍板、voice 选项写法基线、右栏视觉重做；包含 0.10.0 状态差分闸门与 0.10.1 成对回退事务；段落循环默认关闭。
-- **0.9.2**：npm 上一发布版及 GitHub Release v0.9.2。
+- **0.9.2**：GitHub Release v0.9.2。
 - **0.9.1**：文档修正，功能与 0.9.0 相同。
 - **0.9.0**：时间线、体检、搜索、重写简报与朱批纸本 UI。
 - **0.8.0**：右栏拍板台、影响预览、安全回退、旧线与待复核。
@@ -332,12 +338,12 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 ## 和其他小说工具的区别
 
 - beat 管关键剧情决策与安全回退；conductor 管每章“先拍板、再写、后核对”的 runbook；kit 原生包含决策能力。
-- beat 可单装，也可把历史决策导入 kit；它不写正文，也不改其他插件的账本。
+- beat 可单装，也可把历史决策导入 kit；它不代写正文。回退会按目标位置截断本书正文，不改其他插件的账本。
 - **选型页**：<https://drizzlegig.github.io/dsh-novel-kit/>
 
 ## 共同作者
 
-**MiyueWinter（v0.7–v0.9 共同作者）**：文案、测试、设计与开发。[GitHub：MiyueWinter](https://github.com/MiyueWinter)
+**MiyueWinter（v0.7–v0.9 共同作者）**：文案、测试、设计与开发。[@MiyueWinter](https://github.com/MiyueWinter)
 
 ## 喜欢它？
 
@@ -345,7 +351,7 @@ web 是示例 profile；桌面端按实际 profile 替换。安装后重启 Harn
 
 ## 许可证
 
-MIT License，见 [LICENSE](./LICENSE)。
+MIT License，见 [LICENSE](LICENSE)。
 
 ---
 

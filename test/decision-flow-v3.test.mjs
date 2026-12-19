@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   executePlan, executeNext, executeDecide, executeSegment, executeVerify,
-  executeGate, executeList,
+  executeGate, executeList, executeRevert,
 } from '../lib/tools.js';
 import { bookDir, bookFilePath, computeRevision, readBookData, mutateBookData } from '../lib/store.js';
 import { hashText, verifyEvidenceRef } from '../lib/decision-gate.js';
@@ -56,6 +56,23 @@ async function choose(dir) {
 async function output(dir, id, text = RESULT) {
   await writeFile(join(dir, FILE), START + text);
   return executeSegment({ dir, book: BOOK, chapter: 1, file: FILE, decisionIds: [id], excerpt: text });
+}
+
+for (const mode of ['tool', 'panel']) {
+  test('CRLF 证据前缀在回退后保持原字节并能重新登记：' + mode, async (t) => {
+    const { dir, id } = await setup(t);
+    await choose(dir);
+    const first = await output(dir, id);
+    if (mode === 'tool') {
+      await executeRevert({ dir, book: BOOK, chapter: 1, segment: first.segment.id });
+    } else {
+      await executeRewind({ dir, book: BOOK, decisionId: id, choice: 'keep', confirm: true });
+    }
+    assert.deepEqual(await readFile(join(dir, FILE)), Buffer.from(START));
+    const rewritten = await output(dir, id, '林青获知密令，立即动身。\r\n');
+    assert.notEqual(rewritten.segment.id, first.segment.id);
+    assert.equal(rewritten.segment.offsetStart, START.replaceAll('\r\n', '\n').length);
+  });
 }
 
 test('v3 全流程：提案 → 作者拍板 → CRLF 正文追加 → 段落绑定 → 验章并回查六要素', async (t) => {

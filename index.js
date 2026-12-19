@@ -10,7 +10,7 @@
  *   L2 系统提示常驻"先拍板再写"的规则（systemPrompt.section，关闭时返回空串）
  *   L3 写正文被 guard 拦下（根 ctx 全局注册，函数内按 agent 判模式）
  */
-import { toolDefinitions, executeRevert, executeFork, listSegments } from './lib/tools.js'
+import { toolDefinitions, executeRevert, executeFork, liveChapterSegments } from './lib/tools.js'
 import {
   getSessionState,
   setSessionMode,
@@ -42,9 +42,9 @@ const VISIBLE_BODY_ENABLED = process.env.DSH_NOVEL_BEAT_VISIBLE_BODY !== '0'
 /**
  * 从当前会话取「作者看到的助手消息」。
  * 首选 session.deriveMessages()（公开的派生历史）；个别会话的事件需要未安装的投影时它会抛错，
- * 这时退回 surface.nodes + 原始事件：只取 append 的 assistant/message，不碰工具结果与推理。
+ * 这时按用户消息划分回合，仅取可见助手正文。无法确定回合时不签发凭据。
  */
-export function sessionMessages(session) {
+export function sessionMessages(session, { retainBoundary = false } = {}) {
   if (typeof session?.deriveMessages === 'function') {
     try {
       const messages = session.deriveMessages()
@@ -57,26 +57,21 @@ export function sessionMessages(session) {
   if (!log) return null
   const base = Number.isInteger(session?.surface?.baseSeq) ? session.surface.baseSeq : 0
   const nodes = Array.isArray(session?.surface?.nodes) ? session.surface.nodes : null
-  const pick = (event) => {
-    if (!event || event.type !== 'assistant/message') return null
-    if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') return null
-    const message = event.data?.message
-    if (!message || message.role !== 'assistant') return null
-    return message
-  }
   const out = []
-  if (nodes) {
-    for (const seq of nodes) {
-      const message = pick(log[seq - base] ?? log[seq])
-      if (message) out.push(message)
+  let lastUser = -1
+  const events = nodes ? nodes.map((seq) => log[seq - base] ?? log[seq]) : log
+  for (const event of events) {
+    if (!event) return null
+    if (event.surfaceOp !== undefined && event.surfaceOp !== 'append') continue
+    if (event.type === 'user/message') {
+      lastUser = out.length
+      out.push({ role: 'user', content: [] })
+    } else if (event.type === 'assistant/message' && event.data?.message?.role === 'assistant') {
+      out.push(event.data.message)
     }
-    return out
   }
-  for (const event of log) {
-    const message = pick(event)
-    if (message) out.push(message)
-  }
-  return out
+  if (lastUser < 0) return null
+  return retainBoundary ? out : out.slice(lastUser + 1)
 }
 
 /**
@@ -84,7 +79,7 @@ export function sessionMessages(session) {
  * 只读、只在工具执行时调用一次；读不到就返回 null，由工具层拒绝登记。
  */
 export function displaySnapshot(session) {
-  const messages = sessionMessages(session) ?? []
+  const messages = sessionMessages(session, { retainBoundary: true }) ?? []
   return {
     sessionId: session?.id ?? null,
     origin: session?.header?.origin ?? null,
@@ -335,8 +330,11 @@ export function gateFromBook(data) {
     const chapter = Math.max(...openChapters)
     return { chapter, open: chapters[String(chapter)].open, chapters }
   }
-  const lastDecision = (data.decisions ?? []).at(-1)
-  return { chapter: lastDecision?.chapter ?? null, open: 0, chapters }
+  // 退空当前章后仍停在该章，重复回退不能转而截断上一个还有正文的章节。
+  const lastWrite = data.audit?.findLast((entry) => Number.isInteger(entry.chapter)
+    && ['commit', 'decide', 'segment', 'revert', 'rewind', 'segment-loop-append', 'segment-loop-revert'].includes(entry.action))
+  const chapter = lastWrite?.chapter ?? data.decisions?.at(-1)?.chapter ?? data.segments?.at(-1)?.chapter ?? null
+  return { chapter, open: 0, chapters }
 }
 
 export async function apply(ctx) {
@@ -372,6 +370,7 @@ export async function apply(ctx) {
   const modeSeq = new Map()
   const agentsById = new Map()
   const gateCache = new Map()
+  const segmentLists = new Map()
   const restrictions = new Map()
   const skillRegistrations = new Map()
 
@@ -467,18 +466,21 @@ export async function apply(ctx) {
     let active = null
     let writePaused = false
     try {
-      active = await readActiveBook(dir)
+      active = await readActiveBook(dir, { strict: true })
       if (on) gate = gateFromBook(active?.data ?? null)
       writePaused = Boolean(active?.book && isBookWriteBlockedSync(dir, active.book))
     } catch {
       // 无法确认事务恢复状态时，对受保护正文写 fail closed。
       writePaused = true
-      gate = gateCache.get(agent.id) ?? gate
+      const previous = gateCache.get(agent.id)
+      if (previous?.dir === dir) {
+        gate = { chapter: previous.chapter, open: previous.open, chapters: previous.chapters }
+      }
     }
     const activeBook = active?.book ?? gateCache.get(agent.id)?.activeBook ?? null
 
     modeCache.set(agent.id, on)
-    gateCache.set(agent.id, { on, bodyRoots, dir, activeBook, writePaused, ...gate })
+    gateCache.set(agent.id, { on, manual: settings.mode === 'on', bodyRoots, dir, activeBook, writePaused, ...gate })
     ensureSkill(agent, on)
     applyRestriction(agent, on)
     return { on, dir, bodyRoots, ...gate }
@@ -761,48 +763,60 @@ export async function apply(ctx) {
           const active = await readActiveBook(dir)
           if (!active) return { kind: 'error', text: '这本书还没有账本。' }
           const book = active.book
-          // `/beat revert 3!` 里的感叹号就是"我知道正文被改过，照找到的位置退"的确认。
-          const confirm = /!$/.test(parts[1] ?? '') || parts.some((part) => part === '!')
-          const cleaned = (parts[1] ?? '').replace(/!+$/, '')
-          const numeric = /^\d+$/.test(cleaned) ? Number(cleaned) : null
-          const chapter = numeric ?? gateCache.get(agent.id)?.chapter
-            ?? Math.max(1, ...active.data.decisions.map((decision) => decision.chapter))
-
+          const current = gateFromBook(active.data).chapter
+          const revision = computeRevision(active.data)
           if (action === 'list') {
-            const listed = await listSegments({ dir, book, chapter })
-            if (!listed.segments.length) {
-              return { kind: 'success', text: `第 ${chapter} 章还没有登记过段落。写完一段就用 beat_segment 登记，回退才有东西可退。` }
+            if (parts.length > 2 || (parts[1] !== undefined && (!/^\d{1,4}$/.test(parts[1]) || Number(parts[1]) === 0))) {
+              return { kind: 'error', text: '用法：/beat list [章号 1–9999]' }
             }
-            const lines = listed.segments.map((segment, index) => {
-              const titles = segment.decisions.length
-                ? segment.decisions.map((item) => `${item.id}「${item.title}」`).join('、')
-                : '（开场/过渡段）'
-              const mark = segment.status === 'reverted' ? ' · 已作废' : ''
-              return `${index + 1}. ${segment.id} · ${segment.chars} 字 · 第 ${segment.offsetStart}–${segment.offsetEnd} 字 · ${titles}${mark}`
+            const chapter = parts[1] ? Number(parts[1]) : current
+            if (!chapter) return { kind: 'error', text: '无法确定当前章，请指定章号查看。' }
+            const rows = liveChapterSegments(active.data, chapter)
+            segmentLists.set(agent.id, { dir, book, chapter, revision })
+            if (!rows.length) {
+              return { kind: 'success', text: `第 ${chapter} 章还没有可回退的段落。` }
+            }
+            const titles = new Map(active.data.decisions.map((item) => [item.id, item.title]))
+            const lines = rows.map((segment, index) => {
+              const decisions = segment.decisionIds.map((id) => `${id}「${titles.get(id) ?? ''}」`)
+              const position = segment.seq ? '' : ` · 第 ${segment.offsetStart}–${segment.offsetEnd} 字`
+              return `${index + 1}. ${segment.id} · ${segment.chars ?? segment.charCount} 字${position} · ${decisions.join('、') || '（开场/过渡段）'}`
             })
             return {
               kind: 'success',
               text: [
-                `第 ${chapter} 章（${book}），共 ${listed.segments.length} 段：`,
+                `第 ${chapter} 章（${book}），共 ${rows.length} 个有效段落：`,
                 ...lines,
                 '',
-                '退最后一段：/beat revert；退第 N 段：/beat revert N（它后面的段会一起作废）',
+                chapter === current
+                  ? '退最后一段：/beat revert；退第 N 段：/beat revert N（它后面的段会一起作废）'
+                  : '此章仅供查看。回退只作用于当前章，请先 /beat list 核对。',
               ].join('\n'),
             }
           }
 
-          let segmentId = /^s-\d+$/i.test(cleaned) ? cleaned : null
-          if (!segmentId && numeric) {
-            const committed = active.data.segments
-              .filter((segment) => segment.chapter === chapter && segment.status === 'committed')
-              .sort((left, right) => (left.offsetStart ?? 0) - (right.offsetStart ?? 0))
-            segmentId = committed[numeric - 1]?.id ?? null
-            if (!segmentId) return { kind: 'error', text: `第 ${chapter} 章没有第 ${numeric} 段。` }
+          // 数字只表示当前章的有效段序号，只有完全省略参数才默认退最后一段。
+          const parsed = /^revert(?:\s+([1-9]\d*|s-\d+)(?:\s*(!))?)?$/i.exec(raw)
+          if (!parsed) return { kind: 'error', text: '回退参数无效。用法：/beat revert [正整数段号或 s-段落ID]，确认重新定位时在末尾加 !。' }
+          if (!current) return { kind: 'error', text: '无法确定当前章，未执行回退。' }
+          const listed = segmentLists.get(agent.id)
+          if (listed && (listed.dir !== dir || listed.book !== book || listed.chapter !== current || listed.revision !== revision)) {
+            return { kind: 'error', text: '当前书稿、章节或版本与上次列表不一致，请先 /beat list 重新核对。' }
           }
-          const reverted = await executeRevert({ dir, book, chapter, confirm, ...(segmentId ? { segment: segmentId } : {}) })
+          const rows = liveChapterSegments(active.data, current)
+          const token = parsed[1]?.toLowerCase()
+          const target = !token ? rows.at(-1) : token.startsWith('s-')
+            ? rows.find((row) => row.id === token)
+            : rows[Number(token) - 1]
+          if (!target) return { kind: 'error', text: `第 ${current} 章没有匹配的有效段落，未执行回退。` }
+          const reverted = await executeRevert({
+            dir, book, chapter: current, confirm: Boolean(parsed[2]), segment: target.id, expectedRevision: revision,
+          }, { segmentLoop: SEGMENT_LOOP_ENABLED })
+          segmentLists.delete(agent.id)
           await refreshAgent(agent)
           const notes = reverted.warnings?.length ? `\n提醒：${reverted.warnings.join('；')}` : ''
-          return { kind: 'success', text: `${reverted.message}${notes}` }
+          const message = reverted.message ?? `第 ${current} 章已从 ${target.id} 回退段落记录。`
+          return { kind: 'success', text: message + notes }
         }
 
         if (action !== 'on' && action !== 'off' && action !== 'revert' && action !== 'list' && action !== 'fork') {
@@ -875,6 +889,7 @@ export async function apply(ctx) {
       const id = agent?.id
       modeCache.delete(id)
       gateCache.delete(id)
+      segmentLists.delete(id)
       restrictions.delete(id)
       disposeSkill(id)
     }))
@@ -931,5 +946,6 @@ export async function apply(ctx) {
     for (const id of [...skillRegistrations.keys()]) disposeSkill(id)
     modeCache.clear()
     gateCache.clear()
+    segmentLists.clear()
   })
 }

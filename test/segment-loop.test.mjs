@@ -351,6 +351,28 @@ test('beat_verify 在 finish 前拒绝；合并后验证精确文本，漂移时
   assert.equal(exact.verified, true);
 });
 
+
+test('回退含决策的首段后可以新建首段、重新检查并合并，旧凭据不复活', async (t) => {
+  const dir = await workspace(t);
+  const { first } = await makeThreeSegmentDecisionLoop(dir);
+  await executeRevert({
+    dir, book: BOOK, chapter: 1, segment: first.segmentId, expectedRevision: await revision(dir),
+  }, { segmentLoop: true });
+  const replay = await append(dir, first.text, 'append-1');
+  assert.equal(replay.reverted, true);
+  const fresh = await append(dir, '全新第一段。', 'new-opening');
+  assert.equal(fresh.seq, 1);
+  assert.notEqual(fresh.segmentId, first.segmentId);
+  await scan(dir, fresh);
+  const merged = await executeFinish({
+    dir, book: BOOK, chapter: 1, expectedRevision: await revision(dir),
+  }, { segmentLoop: true });
+  assert.equal(merged.text, fresh.text);
+  const { data } = await readBookData(dir, BOOK);
+  assert.ok(data.decisions.every((item) => item.status === 'superseded'));
+  assert.ok(data.segments[0].scanReceipt.invalidatedAt);
+});
+
 test('回退到第 2 段保留第 1 段、清除后缀检查和 merge，再追加新版本', async (t) => {
   const dir = await workspace(t);
   const one = await emptyCheckedSegment(dir, '保留的第一段。', 'revert-1');
