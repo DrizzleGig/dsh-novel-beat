@@ -1,7 +1,7 @@
 {
   "name": "dsh-novel-beat",
-  "version": "0.13.3",
-  "description": "AI 写小说，关键剧情由你拍板。右栏「拍板台」按章看全书决策：改选前先看会删多少字、作废几段、撤回哪些设定、重开哪些决策，确认后安全回退，旧正文留档可查。默认关闭，不写正文。",
+  "version": "0.14.0",
+  "description": "AI 写小说，关键剧情由你拍板。右栏按章选择手动、半自动或授权内全自动，回看推荐依据和实际选择。改选前预览正文和设定变化，确认后回退，旧线可查。默认关闭。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -13,7 +13,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node --check index.js && node --check client.js && node --check lib/schema.js && node --check lib/canon-history.js && node --check lib/segment.js && node --check lib/segment-loop.js && node --check lib/store.js && node --check lib/transaction.js && node --check lib/tools.js && node --check lib/decision-gate.js && node --check lib/compile.js && node --check lib/verify.js && node --check lib/remote.js && node --check lib/remote-contract.js && node --check lib/panel.js && node --check lib/rewind.js && node --check lib/resume.js && node --check lib/enforce.js && node --check lib/voice-fit.js && node --check lib/visibility.js && node --check lib/rejection-cache.js && node --check lib/tool-schema.mjs",
+    "check": "node --check index.js && node --check client.js && node --check lib/session.js && node --check lib/participation.js && node --check lib/schema.js && node --check lib/canon-history.js && node --check lib/segment.js && node --check lib/segment-loop.js && node --check lib/store.js && node --check lib/transaction.js && node --check lib/tools.js && node --check lib/decision-gate.js && node --check lib/compile.js && node --check lib/verify.js && node --check lib/remote.js && node --check lib/remote-contract.js && node --check lib/panel.js && node --check lib/rewind.js && node --check lib/resume.js && node --check lib/enforce.js && node --check lib/voice-fit.js && node --check lib/visibility.js && node --check lib/rejection-cache.js && node --check lib/tool-schema.mjs",
     "check:panel": "node scripts/check-panel.mjs"
   },
   "files": [

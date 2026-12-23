@@ -265,11 +265,18 @@ test('beat_next：选到会改设定的选项时不硬失败，暂存待确认�
   assert.equal(before.data.requests.length, 1, '没确认之前不写凭据');
   const beforeValue = before.data.canon.find((entry) => entry.key === '玉佩怎么来').value;
 
+  await assert.rejects(executeDecide({
+    dir, book: BOOK, chapter: 2, id: 'b2-1', choice: '选 A',
+  }, { agent: AGENT }, { askAvailable: true }), { code: 'canon-confirm-required' });
+  await assert.rejects(executeNext({ dir, book: BOOK, chapter: 2, confirmCanon: true },
+    { agent: AGENT }, { ask: askReturning({ 'b2-1': '保留原设定' }).ask }), { code: 'canon-not-confirmed' });
+  assert.deepEqual((await readBookData(dir, BOOK)).data, before.data);
+
   // 作者确认"这次可以改设定"→ 覆盖 canon，并留下 canon-overridden 记录
   const confirmed = await executeNext(
     { dir, book: BOOK, chapter: 2, confirmCanon: true },
     { agent: AGENT },
-    { ask: second.ask },
+    { ask: askReturning({ 'b2-1': '允许修改设定' }).ask },
   );
   assert.equal(confirmed.committed.length, 1);
   assert.equal(confirmed.warnings.some((warning) => warning.startsWith('canon-overridden:')), true);
@@ -332,4 +339,46 @@ test('beat_gate：闸门下放到本段（给 ids 只对本段判）', async (t)
   const unknown = await executeGate({ dir, book: BOOK, chapter: 1, ids: ['b1-9'] });
   assert.equal(unknown.pass, false);
   assert.ok(unknown.warnings.some((entry) => entry.startsWith('unknown:b1-9')));
+});
+
+for (const [name, answers, code] of [
+  ['单选收到两个选项', [{ selected: ['选 A', '选 B'] }], 'ambiguous-answer'],
+  ['重复的回答', [{ selected: ['选 A'] }, { selected: ['选 B'] }], 'ambiguous-answer'],
+  ['陌生选项不能当成作者自填', [{ selected: ['旧版选项'] }], 'unknown-answer'],
+]) {
+  test('拒绝' + name + '，不给作者签收据', async (t) => {
+    const dir = await tempDir(t);
+    const before = await plan(dir, 1, beat('走哪条路', '门前', '东岸'));
+    await assert.rejects(executeNext({ dir, book: BOOK, chapter: 1 }, { agent: AGENT }, {
+      ask: async () => ({ answers: answers.map((item) => ({ ...item, id: 'b1-1' })) }),
+    }), { code });
+    const { data } = await readBookData(dir, BOOK);
+    assert.equal(data.requests.length, 0);
+    assert.equal(data.revision, before.revision);
+  });
+}
+
+test('提问期间账本变化，拒绝把旧回答写到新版本', async (t) => {
+  const dir = await tempDir(t);
+  await plan(dir, 1, beat('走哪条路', '门前', '东岸'));
+  await assert.rejects(executeNext({ dir, book: BOOK, chapter: 1 }, { agent: AGENT }, {
+    ask: async () => {
+      await plan(dir, 1, beat('谁去取信', '未定', '林昭'));
+      return { answers: [{ id: 'b1-1', selected: ['选 A'] }] };
+    },
+  }), { code: 'revision-conflict' });
+  const { data } = await readBookData(dir, BOOK);
+  assert.equal(data.requests.length, 0);
+  assert.equal(data.decisions.length, 2);
+});
+
+test('作者自填回答不能被 beat_decide 偷换为已有选项', async (t) => {
+  const dir = await tempDir(t);
+  await plan(dir, 1, beat('从哪走', '渡口', '河堤'));
+  const args = { dir, book: BOOK, chapter: 1 };
+  await executeNext(args, { agent: AGENT }, askReturning({ 'b1-1': { custom: '等船回来' } }));
+  const before = await readBookData(dir, BOOK);
+  await assert.rejects(executeDecide({ ...args, id: 'b1-1', choice: '选 B' },
+    { agent: AGENT }, { askAvailable: true }), { code: 'author-answer-mismatch' });
+  assert.deepEqual((await readBookData(dir, BOOK)).data, before.data);
 });

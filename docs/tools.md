@@ -39,6 +39,12 @@ voice 只读适配只读取已确认文风，生成贴合度说明和建议顺�
 
 ## 0.10.0 状态差分闸门（未发布）
 
+普通章节的 `beats[0]` 可附 `recommendation: { label, reason }`。`label` 必须与一个选项的标签完全一致，`reason` 为 4–200 字符。缺失或不匹配则转人工。不要根据模式自行提交答案。
+
+`beat_next` 始终逐项执行。只有当前有效授权、提案所属授权、当前版本与证据全部匹配，且已登记正文有可核对的锚点时，插件才可采用推荐。所有候选都得是同一主体的单项变化，不允许附带义务或禁项，置信度至少 0.8。半自动接受动作或状态的 `location.current`，全自动另接受时序的 `timeline.position` 和得失的 `possession.holder`、`possession.quantity`。作者插入、重排和识别出的高风险情节留给作者。
+
+`requests[].origin=policy` 表示插件按授权采用推荐，`policy` 包含当时模式、授权编号、选项和理由。不得作为 `kind=author` 的原话证据。结果仍需按正常节奏展示和登记一段。`confirmCanon: true` 只发起确认卡，必须等作者同意。`beat_decide` 给自填回答补结构时，`choice` 需要逐字沿用原话。
+
 普通章节的新候选必须包含 `gate`（稳定 `entity/key/from/to`、证据、reason、confidence）及选项六要素：`action`、`costs`、`outcomes`、`informationGain`、`risks`、`changes`。`key` 必须来自 schema 白名单。body/outline EvidenceRef 必须绑定当前文件 SHA-256、UTF-16 offset 和逐字 quote；失效时拒绝，不做模糊重定位。canon/author 引用也须与账本来源 quote 一致。
 
 零候选扫描必须调用 `beat_plan` 并提供非空 `reason`；正文来自 `path`、`text`，或本章最近已登记段落的文件。没有这些来源时拒绝。可另传 `sourceRefs` 绑定大纲、canon 或作者回执。收据保存 `bodyFile/bodyHash`、相关账本输入 hash、`baseRevision/resultRevision`；正文或引用的大纲变化后要重新扫描。`beat_gate` 和 `beat_verify` 使用同一收据检查。只变化无关账本 revision 不会使扫描失效，重复同一扫描和验章不增加 revision。
@@ -58,7 +64,7 @@ voice 只读适配只读取已确认文风，生成贴合度说明和建议顺�
 ```
 /beat on
   └─ beat_plan（走到岔路才登记，一次一个决策点）
-       └─ beat_next（插件亲手问作者，一次一个）
+       └─ beat_next（插件逐个询问或按本章授权选择）
             └─ 写这一段正文
                  └─ beat_segment（登记段落：快照 + hash + 回显）
                       └─ beat_plan（续写检查：后面还有没有真岔路？）
@@ -94,7 +100,7 @@ beat_append(text, operationId, expectedRevision)
 | 工具 | 什么时候用 | 主要参数 |
 |---|---|---|
 | `beat_plan` | 走到真正的岔路才登记，一章多次调用、每次一个。也用来做「续写检查」。 | `chapter`、`beats`、`append`、`reset`、`forkId` |
-| `beat_next` | 让插件亲手把下一个决策摆给作者，一次只问一个；作者选完由插件自己落账（`origin=author`）。 | `chapter`、`confirmCanon` |
+| `beat_next` | 插件逐项处理，作者回答记 `origin=author`，授权代选记 `origin=policy`。 | `chapter`、`confirmCanon` |
 | `beat_segment` | 登记刚写完的这一段：存快照、算区间与 hash、挂到已拍板的决策上，登记成功回显完整正文。**登记前这一段必须已经作为普通助手消息发在对话里**（0.13 起校验，见下）。 | `file`、`decisionIds`、`excerpt`、`fromMarker`、`toMarker` |
 | `beat_revert` | 安全回退：退第 N 段并在它的起点截断正文，这一段和其后所有段一起作废。 | `segment`、`mode`、`confirm` |
 | `beat_fork` | 作者主动插一条岔路（模型漏判时）。 | `text` |

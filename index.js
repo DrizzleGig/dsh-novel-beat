@@ -24,7 +24,9 @@ import {
 import { loadVoiceGuidance } from './lib/voice-fit.js'
 import { createReadOnlyService } from './lib/service.js'
 import { evaluateWrite, DEFAULT_BODY_ROOTS, WRITE_TOOL_NAMES } from './lib/enforce.js'
-import { DECISION_STATUS, OPEN_DECISION_STATUSES, TASK_STATE } from './lib/schema.js'
+import { conductorInstalled, effectiveOn, gateFromBook, setActivity } from './lib/session.js'
+export { gateFromBook }
+import { clearGrant, participationView, setParticipation, participationText } from './lib/participation.js'
 import { isBookWriteBlockedSync } from './lib/transaction.js'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -109,7 +111,7 @@ try {
 const SYSTEM_RULES = [
   '## 拍板模式（novel-beat）已开启',
   '',
-  '这一会话由作者开启了"遇到岔路先问、答完接着写"的硬规则，插件在引擎层执行它：',
+  '遇到岔路必须先调用 beat_plan 和 beat_next，取得落账结果再续写。默认手动。',
   '',
   ...(VISIBLE_BODY_ENABLED ? [
     '0. **正文生成即展示（硬规则）**：每一段正文生成时，先在对话里以普通助手消息把这一段完整发出来——就是正文本身，不加摘要、不写代码围栏、不夹解释；然后才写正文文件或调 `beat_append` 登记。登记前不得进入下一个决策点，也不许等章末合并后再展示。',
@@ -136,12 +138,12 @@ const SYSTEM_RULES = [
     : '4. 零决策章可以通过，但必须先 `beat_plan(beats: [], reason, path 或 text)` 登记零候选扫描；正文 hash 或相关输入变化后重扫。无有效 scan 收据时 `beat_verify` 会以 `scan-required` / `stale-scan` 拒绝。',
   SEGMENT_LOOP_ENABLED
     ? '5. 一次只登记一个决策点：写到那个岔路才 `beat_plan`，不要预先规划整章（那会让每章固定成"开局 / 中段 / 章末钩子"三条）。模型只提案；闸门核验；作者拍板。'
-    : '5. 一次只登记一个决策点：模型只提案，闸门核验状态差分和 EvidenceRef，作者拍板。新提案须用 gate 与六要素；写到那个岔路才 `beat_plan`，不要预先规划整章。',
+    : '5. 一次只登记一个决策点：模型只提案，闸门核验状态差分和 EvidenceRef。选项写清 label。有依据时给出唯一 recommendation: {label, reason}，由 beat_next 按授权决定是否采用；origin=policy 不能宣称是作者选择。新提案须用 gate 与六要素；写到那个岔路才 `beat_plan`，不要预先规划整章。',
   '6. 作者自己插了一条岔路（`/beat fork`，账本里是 `f-x`、状态 open）时，下一步必须先 `beat_plan(…, forkId: \'f-x\', beats: […])` 把它写成决策点；在那之前 `beat_next` 会拒发新题（`fork-required`）。',
   SEGMENT_LOOP_ENABLED
     ? '7. 每次 `beat_append` 后、下一次追加之前，必须对最新段调用 `beat_plan`：有真岔路就登记这一个；确实没有就传 `beats: [] + reason`。这确保每个段落都经过续写检查。'
     : '7. 每登记完一段（`beat_segment`），写下一段之前必须先做一次**续写检查**：后面有真岔路就 `beat_plan` 登记这一个；确实没有就 `beat_plan(beats: [], reason: \'为什么不用作者拍板\', path 或 text)`。没做检查就写正文会被拒（`CONTINUATION_CHECK`）。这不是形式——它保证段落边界是顺着剧情长的，而不是事后切的。',
-  '8. 作者选的选项要是会改掉账本里的既有设定，`beat_next` 不会硬失败：它会让你去问作者"是否允许这次剧情改这个设定"，作者同意后再 `beat_next(confirmCanon: true)` 提交。',
+  '8. 作者选的选项要是会改掉账本里的既有设定，`beat_next` 不会硬失败：调用 `beat_next(confirmCanon: true)` 让插件弹出确认卡，只有作者同意后才提交。',
   '9. 选项要用故事语言写：代价、后果、风险都写成具体的人事，不写数值、不写状态键；状态变化用「原来怎样 → 现在怎样」的中文标签，标签缺了就用「这一处 / 原来的样子 / 新的样子」，绝不把内部 id 或数字增减摆给作者看。',
   '10. 提问卡的最后一行是宿主的自由输入行：作者可以直接写自己的走向。不要在正文里再列一遍选项，也不要替他拟第四个选项；作者写了原文后，先 `beat_decide`（choice 用作者原话 + changes）落账，再写正文。',
   '11. 生成选项前先看最近一次工具结果里的 `voiceGuidance`：可用时按它写 action/costs/outcomes 的切入点、语气与代价感；不可用时按中性写。不得借文风改写既定事实、伪造证据，或把风格差异写成难度/智商差异。',
@@ -173,10 +175,10 @@ const SKILL = {
     '',
     '## 唯一判定规则',
     '',
-    '**会改变故事状态的节点，必须问作者；只描述世界的，模型自己决定。**',
+    '**会改变故事状态的节点，必须交给 beat_next；只描述世界的，模型自己决定。**',
     SEGMENT_LOOP_ENABLED
       ? '模型只能提交候选；实验流程按既有段落检查和作者选择推进，只有作者选择才会写入已选状态。'
-      : '模型只能提交候选；状态键白名单、当前 canon、EvidenceRef 的 SHA-256/UTF-16 offset/quote 和选项差分由闸门确定性核验；只有作者选择才会写入已选状态。旧账证据保持 legacy，不补造锚点。',
+      : '模型只能提交候选；状态键白名单、当前 canon、EvidenceRef 的 SHA-256/UTF-16 offset/quote 和选项差分由闸门确定性核验；作者选择或授权内由插件采用推荐才会写入已选状态。旧账证据保持 legacy，不补造锚点。',
     '',
     '- 要问：谁死谁活、谁知道了什么、**信息揭露到什么程度**、关系变了、得到或失去了什么、位置时间跳了、承诺立了、剧情分叉了、金手指或世界观规则变了。',
     '- 不问：风、光、温度、气味、比喻、房间陈设、说话时手放在哪。',
@@ -194,7 +196,7 @@ const SKILL = {
     SEGMENT_LOOP_ENABLED
       ? '3. **遇到第一个岔路** — `beat_plan(dir, book, chapter, beats)` 只登记**这一个**决策点（一次一个；多给会被拒），给 2–4 个真分叉；每个选项写 `impact` 和 `changes`（entity / key / from / to / evidence），不同选项的 `changes` 必须不同。'
       : '3. **遇到第一个岔路** — `beat_plan` 只提交一个候选 gate：稳定 entity/key/from/to、精确 EvidenceRef、reason/confidence；给 2–4 个选项，每项必须写 action、costs、outcomes、informationGain、risks、changes。差分必须真实不同，不能只换措辞或省略代价后果。',
-    '4. **问一次** — `beat_next`：插件亲手把**一个**决策摆给作者并等回答。不要一次问三个，也不要自己替作者选。',
+    '4. **问一次** — `beat_next`：有依据时在上一条候选中附 recommendation（label 与选项一致，reason 给理由）。插件逐项询问，或在授权内自动采用推荐并返回 origin=policy。不要一次问三个，也不要自己替作者选。',
     SEGMENT_LOOP_ENABLED
       ? '5. **按答案续写** — 作者选择后，只生成与选择对应的下一段：先在对话里把这一段完整发出来，再调用 `beat_append` 登记；未登记前 `beat_next` 不会发下一个问题。'
       : '5. **按答案接着写这一段** — 先在对话里把这一段完整发出来，再写进正文文件，再用 `beat_segment` 登记（挂到刚拍板的决策上，存快照 + hash）。',
@@ -239,7 +241,7 @@ const SKILL = {
     SEGMENT_LOOP_ENABLED
       ? '- 不静默覆盖正文或段落 artifact；segment-loop 内容要按"改与退"回退后重写。'
       : '- 不静默覆盖已经写过的正文；要改就按"改与退"走。',
-    '- 作者选的选项会改掉账本里的既有设定时，不替他说"可以"：先问"是否允许这次剧情改这个设定"，同意后才 `beat_next(confirmCanon: true)`。',
+    '- 作者选的选项会改掉账本里的既有设定时，不替他说"可以"：用 `beat_next(confirmCanon: true)` 发起确认卡，等待作者回答。',
     '- 不依赖 novel-forge；`format:\'novel-forge\'` 只是可选导出。',
   ].join('\n'),
 }
@@ -251,91 +253,8 @@ function sessionKey(context) {
     ?? context?.sessionId
     ?? null
 }
-/** 故事总控是否已安装（装了它就是总开关，本插件自己的开关降级为「独立模式」的偏好）。 */
-function conductorInstalled(ctx) {
-  try {
-    const conductor = ctx.get?.('novelConductor')
-    return typeof conductor?.isDriving === 'function'
-  } catch {
-    return false
-  }
-}
-
-/**
- * 本会话的实际生效状态：
- *   装了 conductor → 只看它接管没接管（beat 自己的按钮优先级更低，此时不生效）；
- *   没装 conductor → 看本插件自己的开关（独立模式，和以前完全一样）。
- */
-function effectiveOn(ctx, manualOn, key) {
-  if (!conductorInstalled(ctx)) return manualOn
-  if (!key) return false
-  try {
-    return ctx.get('novelConductor').isDriving(key) === true
-  } catch {
-    return false
-  }
-}
 
 const BEAT_TOOL_NAMES = toolDefinitions({ segmentLoop: SEGMENT_LOOP_ENABLED }).map((definition) => definition.name)
-
-/** 从账本里推断"当前正在写哪一章、还有几个决策没拍板"。 */
-export function gateFromBook(data) {
-  if (!data) return { chapter: null, open: 0, chapters: {} }
-
-  // 按章汇总：guard 认得出目标文件是"第 N 章"时，就用这份数据判第 N 章。
-  // awaitingSegment：已拍板但还没 beat_segment 登记——这时允许写（正在写那一段），不算"还有没问的岔路"。
-  const chapters = {}
-  for (const decision of data.decisions ?? []) {
-    const key = String(decision.chapter)
-    const entry = chapters[key]
-      ?? (chapters[key] = { total: 0, open: 0, awaitingSegment: 0, pendingConfirm: 0, pendingCustom: 0, needsCheck: false })
-    entry.total += 1
-    if (decision.status === DECISION_STATUS.ANSWERED && decision.pendingChoice) {
-      // 作者选了一个会改设定的选项，正等作者确认"能不能改"——这时不能往下写。
-      entry.pendingConfirm += 1
-    } else if (decision.status === DECISION_STATUS.ANSWERED && decision.pendingCustom) {
-      // 0.11.0：作者自己写了走向，原文已入账，但模型还没补结构化 changes——补完之前不能写正文。
-      entry.pendingCustom += 1
-    } else if (OPEN_DECISION_STATUSES.includes(decision.status)) {
-      entry.open += 1
-    } else if (
-      decision.status === DECISION_STATUS.COMMITTED
-      && !decision.segmentId
-      && decision.legacyReceipt !== true
-    ) {
-      entry.awaitingSegment += 1
-    }
-  }
-  // 刚登记完一段正文 → 下一次写正文前必须先做一次续写检查（详见 lib/enforce.js）。
-  for (const [key, state] of Object.entries(data.chapters ?? {})) {
-    if (state?.continuationCheckRequired !== true) continue
-    const entry = chapters[key] ?? (chapters[key] = { total: 0, open: 0, awaitingSegment: 0, pendingCustom: 0, needsCheck: false })
-    entry.needsCheck = true
-  }
-
-  const activeTask = [...(data.tasks ?? [])]
-    .reverse()
-    .find((task) => task.state !== TASK_STATE.COMPLETED)
-  if (activeTask) {
-    return {
-      chapter: activeTask.chapter,
-      open: chapters[String(activeTask.chapter)]?.open ?? 0,
-      chapters,
-    }
-  }
-  const openChapters = Object.keys(chapters)
-    .filter((key) => chapters[key].open > 0)
-    .map(Number)
-  if (openChapters.length > 0) {
-    const chapter = Math.max(...openChapters)
-    return { chapter, open: chapters[String(chapter)].open, chapters }
-  }
-  // 退空当前章后仍停在该章，重复回退不能转而截断上一个还有正文的章节。
-  const lastWrite = data.audit?.findLast((entry) => Number.isInteger(entry.chapter)
-    && ['commit', 'decide', 'segment', 'revert', 'rewind', 'segment-loop-append', 'segment-loop-revert'].includes(entry.action))
-  const chapter = lastWrite?.chapter ?? data.decisions?.at(-1)?.chapter ?? data.segments?.at(-1)?.chapter ?? null
-  return { chapter, open: 0, chapters }
-}
 
 export async function apply(ctx) {
   const commands = ctx.get('commands')
@@ -451,6 +370,7 @@ export async function apply(ctx) {
     if (!agent?.id) return null
     const dir = await dirFor(agent)
     if (!dir) {
+      clearGrant(agent.id)
       modeCache.set(agent.id, false)
       gateCache.set(agent.id, { on: false, chapter: null, open: 0, chapters: {}, bodyRoots: DEFAULT_BODY_ROOTS, dir: null })
       disposeSkill(agent.id)
@@ -479,6 +399,9 @@ export async function apply(ctx) {
     }
     const activeBook = active?.book ?? gateCache.get(agent.id)?.activeBook ?? null
 
+    const grant = participationView(dir, agent.id)
+    if (!on || writePaused || (grant.book && (grant.book !== active?.book || grant.chapter !== gate.chapter))) clearGrant(agent.id)
+    setActivity(agent.id, active?.data?.integrity?.ledgerHash)
     modeCache.set(agent.id, on)
     gateCache.set(agent.id, { on, manual: settings.mode === 'on', bodyRoots, dir, activeBook, writePaused, ...gate })
     ensureSkill(agent, on)
@@ -640,8 +563,8 @@ export async function apply(ctx) {
     ctx.effect(() => commands.register({
       name: 'beat',
       // DSH 桌面仅对声明了 input 的命令接收参数，否则整行会作为普通消息发送。
-      input: { hint: 'on | off | status | voice [auto|off] | body [路径|reset] | list [章号] | revert [段号] | fork <问题>' },
-      description: '拍板模式：/beat on、/beat off、/beat status、/beat voice [auto|off]、/beat body [路径|reset]、/beat list [章]、/beat revert [段号]、/beat fork <要决定什么>',
+      input: { hint: 'on | off | status | mode [every|critical|auto] [章号 书名] | voice [auto|off] | body [路径|reset] | list [章号] | revert [段号] | fork <问题>' },
+      description: '拍板模式：/beat on、/beat off、/beat status、/beat mode、/beat voice [auto|off]、/beat body [路径|reset]、/beat list [章]、/beat revert [段号]、/beat fork <要决定什么>',
       handler: async (invocation) => {
         const raw = String(invocation?.rawInput ?? '')
           .trim()
@@ -653,6 +576,29 @@ export async function apply(ctx) {
         if (!agent?.id) return { kind: 'error', text: '拿不到当前会话，无法切换拍板模式。' }
         const dir = await dirFor(agent)
         if (!dir) return { kind: 'error', text: '拿不到当前工作区，无法切换拍板模式。' }
+
+        if (action === 'mode') {
+          if (parts.length === 1) return { kind: 'success', text: participationText(participationView(dir, agent.id)) }
+          const mode = parts[1]
+          if (['every', 'manual', '手动', '手动选择'].includes(mode) && parts.length === 2) {
+            clearGrant(agent.id)
+            return { kind: 'success', text: '已切回手动选择，自动授权已撤销。' }
+          }
+          const match = /^mode\s+(auto|critical|全自动|半自动)\s+([1-9]\d{0,3})\s+(.+)$/u.exec(raw)
+          if (!match) return { kind: 'error', text: '用法：/beat mode 手动 或 /beat mode 半自动|全自动 章号 书名。授权限本会话该章新提案，30 分钟内最多 5 次。' }
+          try {
+            const state = await refreshAgent(agent)
+            const active = await readActiveBook(dir, { strict: true })
+            const view = await setParticipation(dir, agent.id, state?.on === true, {
+              mode: ['auto', '全自动'].includes(mode) ? 'auto' : 'critical',
+              chapter: Number(match[2]), book: match[3], expectedRevision: computeRevision(active?.data),
+              expectedHash: active?.data?.integrity?.ledgerHash,
+            })
+            return { kind: 'success', text: participationText(view) + '。仅用于新提案，重要剧情仍询问。用 /beat mode 手动 撤销。' }
+          } catch (error) {
+            return { kind: 'error', text: error.message }
+          }
+        }
 
         if (action === 'status') {
           const state = await refreshAgent(agent)
@@ -676,6 +622,7 @@ export async function apply(ctx) {
             text: [
               `拍板模式：${state?.on ? '开' : '关'}（独立开关：${cached?.manual ? '开' : '关'}）`,
               conductor,
+              `- 选择方式：${participationText(participationView(dir, agent.id))}（/beat mode）`,
               `- 受保护正文目录：${roots}`,
               `- 当前进度：${chapter}${pendingSuffix ? `，${pendingSuffix}` : ''}`,
               '- 开关：/beat on | /beat off；改保护目录：/beat body 正文|/beat body reset',
@@ -828,13 +775,14 @@ export async function apply(ctx) {
           }
         }
 
+        if (action === 'off') clearGrant(agent.id)
         await setSessionMode(dir, agent.id, action)
         const state = await refreshAgent(agent)
         const on = state?.on === true
         return {
           kind: 'success',
           text: on
-            ? '拍板模式已开启：先 beat_plan 登记本章决策，全部拍板后才能写正文。'
+            ? '拍板模式已开启。先展示并登记开场段，遇到岔路再逐个拍板。'
             : '拍板模式已关闭：beat_* 工具已隐藏，技能已撤下，写正文不再被拦。',
         }
       },
@@ -889,6 +837,8 @@ export async function apply(ctx) {
     }))
     ctx.effect(() => ctx.on('agent/disposed', ({ agent }) => {
       const id = agent?.id
+      clearGrant(id)
+      setActivity(id, null)
       modeCache.delete(id)
       gateCache.delete(id)
       segmentLists.delete(id)
@@ -946,6 +896,10 @@ export async function apply(ctx) {
     }
     restrictions.clear()
     for (const id of [...skillRegistrations.keys()]) disposeSkill(id)
+    for (const id of modeCache.keys()) {
+      clearGrant(id)
+      setActivity(id, null)
+    }
     modeCache.clear()
     gateCache.clear()
     segmentLists.clear()

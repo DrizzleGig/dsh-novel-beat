@@ -97,7 +97,7 @@ test('client mounts the remote, reads remote.beatMode and registers the button',
   assert.deepEqual(events.slice(0, 3), ['mount', 'get:remote.beatMode', 'inject:conversation.input.left'])
   assert.deepEqual(
     handle.contract.descriptors.map((descriptor) => descriptor.method),
-    ['status', 'setMode', 'panel', 'revertLast', 'overview', 'chapter', 'impact', 'rewind', 'resume', 'oldLine', 'timeline', 'health', 'search'],
+    ['status', 'setMode', 'panel', 'revertLast', 'overview', 'chapter', 'impact', 'rewind', 'resume', 'oldLine', 'timeline', 'health', 'search', 'setParticipation'],
   )
   assert.equal(handle.registration.options.id, 'dsh-novel-beat-mode')
   assert.equal(handle.registration.options.name, 'conversation.input.left')
@@ -205,7 +205,9 @@ test('client registers the right sidebar tab, body and header entry when the sea
   assert.equal(injected.sessionId, 'session-1')
   assert.equal(typeof injected.remote.overview, 'function')
 
-  const tree = body.component({ sessionId: 'session-1', remote: handle.service })
+  const workspace = body.component({ sessionId: 'session-1', remote: handle.service })
+  assert.equal(workspace.props.key, 'session-1')
+  const tree = workspace.type(workspace.props)
   assert.equal(tree.type, 'div')
   assert.equal(tree.props.className, 'beat-root')
 

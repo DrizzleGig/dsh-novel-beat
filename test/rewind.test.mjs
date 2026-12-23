@@ -394,3 +394,10 @@ test('executeRewind hash 不一致：拒绝且正文/账本一个字不动', asy
   assert.equal(data.decisions.find((decision) => decision.id === 'b10-2').status, 'committed')
 })
 
+
+test('侧栏影响预览拒绝未登记的正文后缀', () => {
+  const body = bodyText()
+  const plan = planRewind({ data: fixtureData(body), decisionId: 'b10-2', choice: 'keep', bodyText: body + '后来加的一段。' })
+  assert.equal(plan.ok, false)
+  assert.equal(plan.blockedReason, 'unregistered-tail')
+})

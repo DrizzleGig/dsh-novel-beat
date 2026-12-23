@@ -107,7 +107,7 @@ async function decisionRemote(t, voice = null) {
 
 test('remote contract 暴露 v0.8 的 overview / chapter，并保留 v0.7 方法', () => {
   const methods = DESCRIPTORS.map((descriptor) => descriptor.method)
-  assert.deepEqual(methods.splice(10), ['timeline', 'health', 'search'])
+  assert.deepEqual(methods.splice(10), ['timeline', 'health', 'search', 'setParticipation'])
   assert.deepEqual(methods, ['status', 'setMode', 'panel', 'revertLast', 'overview', 'chapter', 'impact', 'rewind', 'resume', 'oldLine'])
   assert.equal(TYPERT_REMOTE.package, 'dsh-novel-beat')
   for (const descriptor of DESCRIPTORS) {
@@ -330,4 +330,55 @@ test('search remote：拒绝 v3 内容与账本 hash 不符，沿用 no-book 封
   assert.equal(result.code, 'no-book')
   assert.deepEqual({ text: await readFile(file, 'utf8'), mtime: (await stat(file)).mtimeMs }, before)
   assert.deepEqual(await readdir(join(dir, '.dsh-novel-beat', '损坏账')), ['book.json'])
+})
+
+test('侧栏只为当前书章授权，停用、旧预览、跨章和撤销均受保护', async (t) => {
+  const { dir, book, remote, agent } = await decisionRemote(t)
+  const id = agent.id
+  const before = await remote.overview(id)
+  const options = { mode: 'auto', book, chapter: 1, expectedRevision: before.revision, expectedHash: before.ledgerHash }
+  await assert.rejects(remote.setParticipation(id, options), { code: 'mode-off' })
+  await setSessionMode(dir, id, 'on')
+  await assert.rejects(remote.setParticipation(id, { ...options, chapter: 2 }), { code: 'revision-conflict' })
+  await assert.rejects(remote.setParticipation(id, { ...options, expectedRevision: 0 }), { code: 'revision-conflict' })
+  assert.equal((await remote.setParticipation(id, options)).participation.mode, 'auto')
+  assert.equal((await remote.overview(id)).participation.remaining, 5)
+  assert.equal((await remote.setParticipation(id, { mode: 'every' })).participation.mode, 'every')
+  assert.equal((await remote.overview(id)).ledgerHash, before.ledgerHash)
+  assert.ok(decorated.some(([name, method]) => name === 'setParticipation' && name === method))
+})
+
+test('故事总控生效状态与独立开关分开显示，关闭时不能继续代选', async (t) => {
+  const { dir, remote, agent, book } = await decisionRemote(t)
+  let driving = true
+  remote.ctx.get = (name) => name === 'novelConductor' ? { isDriving: () => driving } : null
+  const on = await remote.overview(agent.id)
+  assert.equal(on.manual, false)
+  assert.equal(on.on, true)
+  assert.equal(on.managed, true)
+  await remote.setParticipation(agent.id, { mode: 'critical', book, chapter: 1, expectedRevision: on.revision, expectedHash: on.ledgerHash })
+  await setSessionMode(dir, agent.id, 'on')
+  driving = false
+  const off = await remote.status(agent.id)
+  assert.equal(off.on, true)
+  assert.equal(off.effective, false)
+  assert.equal(off.participation.mode, 'every')
+})
+
+test('回退末段要绑定当前书、章、段和版本，过期点击不会删新段', async (t) => {
+  const { dir, book, file, start, resultText, remote, agent, id } = await decisionRemote(t)
+  await setSessionMode(dir, agent.id, 'on')
+  await executeNext({ dir, book, chapter: 1 }, { agent }, {
+    ask: async () => ({ answers: [{ id, selected: ['立即告知'] }] }),
+  })
+  await writeFile(join(dir, file), start + resultText)
+  await executeSegment({ dir, book, chapter: 1, file, excerpt: resultText, decisionIds: [id] })
+  const preview = await remote.panel(agent.id)
+  assert.ok(preview.lastId)
+  for (const overrides of [{ confirm: false }, { book: '别的书' }, { chapter: 2 }, { lastId: 's-9999' }, { revision: 0 }, { ledgerHash: '' }]) {
+    const result = await remote.revertLast(agent.id, { ...preview, confirm: true, ...overrides })
+    assert.equal(result.ok, false)
+  }
+  assert.equal(await readFile(join(dir, file), 'utf8'), start + resultText)
+  assert.equal((await remote.panel(agent.id)).revision, preview.revision)
 })

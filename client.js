@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     // 版本号只在这里出现一次；test/client-version.test.mjs 会核对它和 package.json 一致。
-    const PLUGIN_VERSION = '0.13.3'
+    const PLUGIN_VERSION = '0.14.0'
 
     // Keep this contract in sync with lib/remote-contract.js. It is duplicated
     // because this browser factory cannot import a relative Host module.
@@ -77,7 +77,7 @@ window.__ModuleLoader__.load({
         },
         {
           id: 'dsh-novel-beat#beatMode/revertLast', namespace: 'beatMode', service: 'beatMode', method: 'revertLast',
-          invocation: { kind: 'direct' }, parameters: [param('sessionId', sessionIdSchema)],
+          invocation: { kind: 'direct' }, parameters: [param('sessionId', sessionIdSchema), param('options', jsonObjectSchema)],
           result: codec('BeatAction', actionResultSchema),
         },
         {
@@ -125,6 +125,11 @@ window.__ModuleLoader__.load({
           invocation: { kind: 'direct' }, parameters: [param('sessionId', sessionIdSchema), param('options', jsonObjectSchema)],
           result: codec('BeatPanel', objectResultSchema),
         },
+        {
+          id: 'dsh-novel-beat#beatMode/setParticipation', namespace: 'beatMode', service: 'beatMode', method: 'setParticipation',
+          invocation: { kind: 'direct' }, parameters: [param('sessionId', sessionIdSchema), param('options', jsonObjectSchema)],
+          result: codec('BeatPanel', objectResultSchema),
+        },
       ],
     }
 
@@ -154,192 +159,210 @@ window.__ModuleLoader__.load({
       return value
     }
 
-    function BeatModeButton({ sessionId, remote }) {
-      const sid = sessionIdOf(sessionId)
-      const [state, setState] = React.useState({ on: null, busy: false, error: null })
-      const busyRef = React.useRef(false)
-      const seq = React.useRef(0)
-      const lastSid = React.useRef(null)
-
-      const call = async (action) => {
-        if (!sid) throw new Error('拿不到当前会话')
-        if (!remote || typeof remote[action === 'status' ? 'status' : 'setMode'] !== 'function') {
-          throw new Error('remote 未就绪')
-        }
-        const result = action === 'status'
-          ? await remote.status(sid)
-          : await remote.setMode(sid, action === 'on')
-        if (result && result.ok === false) {
-          throw new Error(result.error?.message ?? 'remote 调用失败')
-        }
-        const value = result && result.ok === true ? result.value : result
-        if (!value || typeof value.on !== 'boolean') throw new Error('remote 回执缺 on')
-        return value.on
-      }
-
-      const run = async (action, silent) => {
-        if (busyRef.current) return
-        const my = ++seq.current
-        if (!silent) {
-          busyRef.current = true
-          setState((prev) => ({ ...prev, busy: true, error: null }))
-        }
-        const reset = setTimeout(() => {
-          if (my !== seq.current) return
-          busyRef.current = false
-          setState((prev) => silent
-            ? { ...prev, busy: false }
-            : { ...prev, busy: false, error: prev.error ?? '命令超时' })
-        }, 2500)
-        try {
-          const on = await call(action)
-          if (my !== seq.current) return
-          busyRef.current = false
-          setState({ on, busy: false, error: null })
-        } catch (error) {
-          if (my !== seq.current) return
-          busyRef.current = false
-          const message = String(error?.message ?? error)
-          if (!silent) console.error('[novel-beat] 切换失败', message)
-          setState((prev) => silent
-            ? { ...prev, busy: false, error: null }
-            : { ...prev, busy: false, error: message })
-        } finally {
-          clearTimeout(reset)
-        }
-      }
-
+    const listeners = new Set()
+    const syncSession = (sid) => { for (const update of listeners) update(sid) }
+    function useSessionSync(sid, refresh) {
+      const latest = React.useRef(refresh)
+      latest.current = refresh
       React.useEffect(() => {
-        if (!sid || lastSid.current === sid) return
-        lastSid.current = sid
-        run('status', true)
+        const update = (id) => { if (sid && id === sid) latest.current() }
+        listeners.add(update)
+        return () => listeners.delete(update)
       }, [sid])
+    }
 
-      const short = state.error ? String(state.error).slice(0, 6) : ''
-      const label = state.on === true
-        ? '拍板：开'
-        : state.on === false
-          ? '拍板：关'
-          : state.error
-            ? `拍板！${short}`
-            : '拍板'
-      const style = {
-        height: 24,
-        marginRight: 6,
-        padding: '0 8px',
-        borderRadius: 6,
-        border: '1px solid color-mix(in srgb, currentColor 20%, transparent)',
-        background: state.on ? 'var(--beat-brand, #c2452d)' : 'transparent',
-        color: state.on ? '#ffffff' : 'inherit',
-        fontSize: 12,
-        lineHeight: '22px',
-        cursor: 'pointer',
-        opacity: state.busy ? 0.65 : 1,
+    const choices = [
+      ['every', '手动选择', '每次都由你决定，也可以自己写走向。'],
+      ['critical', '半自动', '只代选局部位置变化，其他取舍都问你。'],
+      ['auto', '全自动', '可代选位置、时序和物品变化。重大剧情仍问你。'],
+    ]
+
+    function PowerIcon() {
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', 'aria-hidden': true },
+      h('path', { d: 'M12 2v10M6.5 5.8a9 9 0 1 0 11 0' }))
+    }
+
+    function BeatModeButton({ sessionId, remote, compact = false }) {
+      const sid = sessionIdOf(sessionId)
+      const [state, setState] = React.useState(null)
+      const [error, setError] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const pending = React.useRef(false)
+      const seq = React.useRef(0)
+      const lastStatus = React.useRef(null)
+      const run = async (toggle = false, watch = false) => {
+        if (!sid || pending.current) return
+        const my = ++seq.current
+        if (toggle) { pending.current = true; setBusy(true) }
+        let timeout
+        try {
+          const result = await Promise.race([
+            toggle ? remote.setMode(sid, !state.on) : remote.status(sid),
+            new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('连接超时，请重试')), 6000) }),
+          ])
+          if (my !== seq.current) return
+          const value = unwrap(result)
+          if (typeof value?.on !== 'boolean') throw new Error('无法读取拍板状态')
+          setState(value)
+          setError(null)
+          const stamp = JSON.stringify([value.effective, value.on, value.managed, value.activity, value.participation])
+          const changed = lastStatus.current && lastStatus.current !== stamp
+          lastStatus.current = stamp
+          if (toggle || (watch && changed)) syncSession(sid)
+        } catch (err) {
+          if (my === seq.current) setError(String(err?.message ?? err))
+        } finally {
+          clearTimeout(timeout)
+          if (toggle) { pending.current = false; setBusy(false) }
+        }
       }
-
+      useSessionSync(sid, () => run())
+      React.useEffect(() => {
+        run()
+        const refresh = () => {
+          if (!document.hidden) run(false, true)
+        }
+        // 只从输入框检查轻量状态。只有活动版本改变才重读账本。
+        const timer = compact ? null : setInterval(refresh, 5000)
+        if (!compact) window.addEventListener?.('focus', refresh)
+        return () => {
+          clearInterval(timer)
+          seq.current++
+          window.removeEventListener?.('focus', refresh)
+        }
+      }, [sid, remote])
+      const active = state?.effective ?? state?.on
+      const managed = state?.managed
+      const caption = managed ? (active ? '总控已开启' : '总控未开启') : active ? '关闭拍板' : '开启拍板'
+      const label = busy ? '切换中…' : error ? '重试连接' : !state ? '读取中…' : managed ? caption
+        : active ? (compact ? '已开启' : '拍板 · ' + (state.participation?.label ?? '已开启')) : caption
+      const tip = error || (managed ? '拍板由故事总控接管，用 /cue on 或 /cue off 控制。'
+        : active ? '关闭拍板并撤销本会话自动授权' : '开启拍板，默认逐项手动选择')
       return h('button', {
-        type: 'button',
-        style,
-        title: state.error ?? '切换拍板模式（/beat on | /beat off）',
-        'aria-pressed': state.on === true,
-        'aria-busy': state.busy,
-        'aria-label': state.error ? `${label}：${state.error}` : label,
-        onClick: () => {
-          if (busyRef.current) return
-          run(state.on ? 'off' : 'on', false)
+        type: 'button', title: tip, disabled: !sid || busy || (!error && (!state || managed)),
+        'aria-label': error ? '重试连接：' + error : caption, 'aria-pressed': Boolean(active), 'aria-busy': busy,
+        onClick: () => run(!error && Boolean(state)),
+        style: {
+          display: 'inline-flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap', flexShrink: 0,
+          minHeight: compact ? 28 : 27, padding: '0 10px', borderRadius: 16, fontSize: 12, fontWeight: 550,
+          border: '1px solid ' + (active ? 'transparent' : 'color-mix(in srgb,currentColor 24%, transparent)'),
+          background: active ? '#176855' : managed ? 'transparent' : '#345870',
+          color: active || !managed ? 'white' : 'inherit',
+          cursor: busy ? 'wait' : managed ? 'default' : 'pointer', opacity: busy ? .7 : 1,
         },
-      }, state.busy ? '…' : label)
+      }, h(PowerIcon), label)
+    }
+
+    function BeatParticipation({ sid, data, remote }) {
+      const [draft, setDraft] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState('')
+      const lock = React.useRef(false)
+      const view = data.participation ?? {}
+      const mode = view.mode ?? 'every'
+      const grant = mode !== 'every'
+      const blocked = !data.on || !data.book || !data.currentChapter || data.transactionStatus?.blocked
+      const applyMode = async (value) => {
+        if (lock.current) return
+        lock.current = true
+        setBusy(true)
+        try {
+          const result = requireBusinessOk(unwrap(await remote.setParticipation(sid, {
+            mode: value, book: data.book, chapter: data.currentChapter,
+            expectedRevision: data.revision, expectedHash: data.ledgerHash,
+          })))
+          if (result?.participation?.mode !== value) throw new Error('未收到模式回执，请刷新核对。')
+          setError('')
+          setDraft(null)
+          syncSession(sid)
+        } catch (err) {
+          setError(String(err?.message ?? err))
+        } finally { lock.current = false; setBusy(false) }
+      }
+      const pick = (id) => {
+        setError('')
+        if (id === mode) setDraft(null)
+        else if (id === 'every') applyMode(id)
+        else setDraft(id)
+      }
+      const description = choices.find(([id]) => id === (draft ?? mode))?.[2]
+      const tip = !data.on ? (data.managed ? '由故事总控接管。输入 /cue on 开启。' : '开启后逐项询问，随时可以切换。')
+        : !data.currentChapter ? '登记开场段后，可为本章开启自动选择。'
+          : grant ? `第 ${view.chapter} 章 · 还可代选 ${view.remaining} 次 · ${new Date(view.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 到期`
+            : description
+      return h('div', { className: 'beat-participation', 'aria-busy': busy,
+        onKeyDown: (event) => { if (draft && event.key === 'Escape') { event.stopPropagation(); setDraft(null) } },
+      }, [
+        h('div', { key: 'options', className: 'beat-choices', role: 'group', 'aria-label': '选择方式' },
+          choices.map(([id, label, desc]) => h('button', {
+            key: id, type: 'button', 'aria-pressed': mode === id, 'data-preview': draft === id,
+            title: desc, disabled: busy || (id !== 'every' && blocked),
+            onClick: () => pick(id),
+          }, label))),
+        draft ? h('div', { key: 'consent', className: 'beat-consent' }, [
+          h('strong', { key: 'scope' }, `《${data.book}》第 ${data.currentChapter} 章 · ${draft === 'auto' ? '全自动' : '半自动'}`),
+          h('div', { key: 'desc' }, description + '只采用有理由的唯一推荐。'),
+          h('div', { key: 'time' }, '仅限本会话新提案，30 分钟内最多 5 次。切回手动即撤销。'),
+          h('div', { key: 'buttons' }, [
+            h('button', { key: 'yes', type: 'button', disabled: busy || blocked, onClick: () => applyMode(draft) }, busy ? '处理中…' : '确认授权'),
+            h('button', { key: 'cancel', type: 'button', disabled: busy, onClick: () => setDraft(null) }, '取消'),
+          ]),
+        ]) : h('div', { key: 'tip', role: 'status', className: 'beat-mode-tip' }, tip),
+        error ? h('div', { key: 'error', role: 'alert', className: 'beat-mode-error' }, error) : null,
+      ])
     }
 
     function BeatSegmentBar({ sessionId, remote }) {
       const sid = sessionIdOf(sessionId)
-      const [state, setState] = React.useState({ on: false, text: '', busy: false, error: null, notice: null })
+      const [state, setState] = React.useState(null)
+      const [confirm, setConfirm] = React.useState(false)
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState('')
       const seq = React.useRef(0)
-
+      const pending = React.useRef(false)
       const load = async () => {
         if (!sid || !remote) return
         const my = ++seq.current
+        setConfirm(false)
         try {
-          const result = await remote.panel(sid)
-          if (my !== seq.current) return
-          const value = result && result.ok === true ? result.value : result
-          if (!value || typeof value.on !== 'boolean') return
-          setState((prev) => ({
-            on: value.on === true,
-            text: String(value.text ?? ''),
-            busy: false,
-            error: null,
-            notice: prev.notice,
-          }))
-        } catch (error) {
-          if (my !== seq.current) return
-          setState((prev) => ({ ...prev, busy: false, error: String(error?.message ?? error) }))
+          const value = unwrap(await remote.panel(sid))
+          if (my === seq.current) setState(value)
+        } catch (err) {
+          if (my === seq.current) { setState(null); setNotice(String(err?.message ?? err)) }
         }
       }
-
-      React.useEffect(() => {
-        load()
-      }, [sid])
-
+      useSessionSync(sid, load)
+      React.useEffect(() => { load(); return () => { seq.current++ } }, [sid, remote])
       const revert = async () => {
-        if (!sid || !remote || state.busy) return
-        setState((prev) => ({ ...prev, busy: true, error: null, notice: null }))
+        if (pending.current || !confirm || !state?.lastId) return
+        pending.current = true
+        setBusy(true)
+        setConfirm(false)
         try {
-          const result = await remote.revertLast(sid)
-          const value = result && result.ok === true ? result.value : result
-          const text = String(value?.text ?? '')
-          setState((prev) => ({
-            ...prev,
-            busy: false,
-            notice: value && value.ok === true ? text : null,
-            error: value && value.ok === true ? null : text || '回退失败',
-          }))
+          const { book, chapter, lastId, revision, ledgerHash } = state
+          const value = unwrap(await remote.revertLast(sid, { book, chapter, lastId, revision, ledgerHash, confirm: true }))
+          setNotice(value?.text || '请刷新核对回退结果。')
+          syncSession(sid)
+        } catch (err) {
+          setNotice(String(err?.message ?? err))
           await load()
-        } catch (error) {
-          setState((prev) => ({ ...prev, busy: false, error: String(error?.message ?? error) }))
-        }
+        } finally { pending.current = false; setBusy(false) }
       }
-
-      if (!state.on || !state.text) return null
-
-      const base = {
-        height: 22,
-        padding: '0 8px',
-        borderRadius: 6,
-        border: '1px solid var(--beat-line)',
-        background: 'transparent',
-        color: 'var(--beat-muted)',
-        fontSize: 12,
-        lineHeight: '20px',
-        cursor: 'pointer',
-      }
-      return h('div', {
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '4px 2px 6px',
-          fontSize: 12,
-          color: 'var(--beat-muted)',
-        },
-      }, [
-        h('span', { key: 'text', style: { flex: '1 1 auto' } }, state.text),
-        h('button', {
-          key: 'revert',
-          type: 'button',
-          style: { ...base, opacity: state.busy ? 0.65 : 1 },
-          title: '把最后一段正文退掉重写（等同 /beat revert）',
-          onClick: revert,
-        }, state.busy ? '…' : '重写这一段'),
-        h('button', {
-          key: 'refresh',
-          type: 'button',
-          style: base,
-          title: '刷新段落状态',
-          onClick: () => load(),
-        }, '刷新'),
-        state.error ? h('span', { key: 'error', style: { color: 'var(--beat-danger-ink)' } }, String(state.error).slice(0, 40)) : null,
-        state.notice ? h('span', { key: 'notice', style: { color: 'var(--beat-brand-ink)' } }, String(state.notice).slice(0, 40)) : null,
+      if (!state?.on && !(!state && notice)) return null
+      const button = (label, onClick, danger = false) => h('button', {
+        type: 'button', key: label, onClick, disabled: busy,
+        style: { cursor: busy ? 'wait' : 'pointer', padding: '3px 8px', borderRadius: 6,
+          border: '1px solid color-mix(in srgb,currentColor 20%,transparent)',
+          color: danger ? '#fff' : 'inherit', background: danger ? '#aa3728' : 'transparent', fontSize: 12 },
+      }, label)
+      return h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, flexWrap: 'wrap', padding: '4px 0' } }, [
+        h('span', { key: 'text', style: { flex: '1 1 140px', overflowWrap: 'anywhere' } }, confirm
+          ? `回退《${state.book}》第 ${state.chapter} 章末段 ${state.chars} 字？将删除该段正文并撤回对应选择。`
+          : state?.text),
+        confirm ? button('取消', () => setConfirm(false)) : button('刷新', () => { setNotice(''); load() }),
+        confirm ? button('确认回退', revert, true) : state?.lastId ? button('回退末段', () => { setNotice(''); setConfirm(true) }) : null,
+        notice ? h('span', { key: 'notice', role: 'status', style: { flexBasis: '100%' } }, notice) : null,
       ])
     }
 
@@ -1405,6 +1428,93 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
 .beat-hl-item-t{font-size:11.5px}
 .beat-hl-item-d{font-size:10px;color:var(--beat-ink-3);margin-top:2px}
 .beat-hl-action{margin-top:8px;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--beat-primary-line);background:var(--beat-primary-soft);color:var(--beat-primary);font-size:10px;cursor:pointer}
+/* 模式与启停独立。按右栏实际宽度折行，不依赖宿主窗口宽度。 */
+.beat-root{container:beat / inline-size;overflow:auto;color:var(--beat-ink);background-color:var(--beat-paper)}
+.beat-root button:focus-visible,.beat-root [role="button"]:focus-visible{outline:2px solid var(--beat-primary);outline-offset:2px}
+.beat-head{padding:12px 16px 0}
+.beat-eyebrow{font-size:13px;letter-spacing:.02em;color:var(--beat-ink);gap:6px;min-height:30px}
+.beat-top button{font-family:inherit;letter-spacing:normal}
+.beat-top .beat-icon{width:28px;height:28px;opacity:1;color:var(--beat-ink-2);border-radius:50%}
+.beat-eyes{margin-top:10px;align-items:center}
+.beat-book{font-size:20px;overflow-wrap:anywhere}
+.beat-stats{margin:10px 0 0;padding-bottom:8px;flex-wrap:wrap;row-gap:4px}
+.beat-stats .beat-stat{min-width:0;white-space:nowrap}
+.beat-stats .beat-stat b{font-size:15px}
+.beat-stats .beat-stat span{font-size:11px;color:var(--beat-ink-2)}
+.beat-participation{margin-top:10px;color:var(--beat-ink);font-size:12px}
+.beat-choices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--beat-line-2);background:var(--beat-card);padding:3px;border-radius:10px;gap:3px}
+.beat-choices button,.beat-consent button{color:inherit;font:inherit;min-height:30px;border:0;border-radius:7px;cursor:pointer;background:transparent}
+.beat-choices button:hover:not(:disabled),.beat-consent button:hover{background:var(--beat-paper-2)}
+.beat-choices button[aria-pressed=true]{background:var(--beat-primary-soft);color:var(--beat-primary);box-shadow:inset 0 0 0 1px var(--beat-primary-line);font-weight:650}
+.beat-choices button[data-preview=true]{box-shadow:inset 0 0 0 1px var(--beat-primary)}
+.beat-choices button:disabled{cursor:default;opacity:.55}
+.beat-mode-tip,.beat-mode-error{margin:6px 1px 0;font-size:11.5px;color:var(--beat-ink-2);line-height:1.55}
+.beat-mode-error{color:var(--beat-red)}
+.beat-consent,.beat-recommend{padding:9px 11px;background:var(--beat-card);border:1px solid var(--beat-primary-line);border-radius:10px;overflow-wrap:anywhere;font-size:12px;line-height:1.65;margin-top:6px}
+.beat-consent strong,.beat-recommend strong{color:var(--beat-primary)}
+.beat-consent button{margin:6px 6px 0 0;padding:0 12px;background:var(--beat-paper-2)}
+.beat-consent button:first-child,.beat-tab[data-a="1"]{background:#345870;color:white}
+.beat-consent button:first-child:hover{background:#24485f}
+.beat-tabs{margin-top:9px}
+.beat-tab{min-width:0;padding:0 5px;gap:4px;height:31px}
+.beat-search{height:34px;margin:8px 16px 0}
+.beat-filters{padding:8px 16px;gap:5px}
+.beat-chip{padding:0 9px;font-size:11px;height:27px}
+.beat-chip b{font-size:10px}
+.beat-sort{display:none}
+.beat-list,.beat-tl,.beat-hl,.beat-search-results{min-height:156px}
+.beat-decs{padding:6px 16px 14px}
+.beat-dec-meta,.beat-dec-meta .beat-kind,.beat-opt-field,.beat-opt-field .beat-k,.beat-tl-meta,.beat-hl-item-d{font-size:11px}
+.beat-stage{margin:8px 12px;max-width:calc(100% - 24px)}
+.beat-stage .beat-detail-inner{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
+.beat-empty{font-size:13px;padding:26px 18px;color:var(--beat-ink-2)}
+.beat-empty b{font-size:15px;color:var(--beat-ink)}
+.beat-head .beat-top:before{display:none}
+.beat-head .beat-top{color:var(--beat-ink)}
+.beat-head .beat-icon svg{width:15px;height:15px}
+.beat-foot{font-size:11px;color:var(--beat-ink-2);letter-spacing:0}
+.beat-list .beat-empty{grid-column:1/-1;color:var(--beat-ink-2)}
+.beat-root>.beat-empty{flex:1;min-height:240px;display:block;overflow:auto;text-align:left;padding:22px 16px}
+.beat-list .beat-chap{border:0;border-radius:0;margin:0;padding-top:12px}
+.beat-list .beat-chap-meta,.beat-list .beat-dec-meta,.beat-head .beat-sub{font-size:12px;color:var(--beat-ink-2)}
+.beat-root .beat-empty .beat-intro,.beat-intro .beat-example div{color:var(--beat-ink-2);font-size:13px}
+.beat-intro{font-size:13px;line-height:1.75;color:var(--beat-ink-2)}
+.beat-intro b{font:600 20px/1.5 var(--beat-serif);color:var(--beat-ink)}
+.beat-intro p{margin:9px 0 16px}
+.beat-example{display:grid;gap:5px;background:var(--beat-card);border-radius:12px;border:1px solid var(--beat-line);padding:15px}
+.beat-example small{color:var(--beat-primary);font-size:12px}
+.beat-example strong{font-size:15px;color:var(--beat-ink);margin-bottom:5px}
+.beat-example div{padding-left:10px;border-left:2px solid var(--beat-primary-line)}
+.beat-decs .beat-dec-block:only-of-type,.beat-decs .beat-dec-block:last-child:nth-child(odd){grid-column:1/-1}
+.beat-decs .beat-dec{border:1px solid var(--beat-line-2);gap:8px;min-height:112px}
+.beat-decs .beat-dec:hover{border-color:var(--beat-primary)}
+.beat-decs .beat-dec-title{font-size:14px}
+.beat-decs .beat-dec-choice{font-size:13px;color:var(--beat-ink-2)}
+.beat-decs .beat-dec-meta{font-family:var(--beat-ui);color:var(--beat-ink-2);letter-spacing:0;gap:6px}
+.beat-decs .beat-dec[data-state=committed] .beat-dec-choice{color:var(--beat-jade);font-weight:600}
+.beat-decs .beat-dec-grow{width:100%;gap:7px}
+.beat-decs .beat-dec .beat-seal{position:absolute;top:13px;right:14px}
+.beat-decs .beat-dec-title{padding-right:22px}
+.beat-root .beat-sec-t,.beat-root .beat-cur-k,.beat-root .beat-opt-field,.beat-root .beat-opt-field .beat-k{font-size:12px}
+.beat-root .beat-sec-t{color:var(--beat-ink-2)}
+.beat-root .beat-tab[aria-selected=true] svg{color:white}
+.beat-root .beat-chip:not([aria-pressed=true]){color:var(--beat-ink-2)}
+@container beat (max-width:365px){
+ .beat-head{padding:9px 10px 0}
+ .beat-decs{grid-template-columns:1fr;padding:4px 10px 12px}
+ .beat-chap{padding-left:10px;padding-right:10px}
+ .beat-tabs .beat-tab b,.beat-tabs .beat-tab svg{display:none}
+ .beat-filters{padding:7px 10px}
+ .beat-chip{padding:0 6px;gap:3px}
+ .beat-search{margin:7px 10px 0}
+ .beat-sub{flex-wrap:wrap;gap:4px}
+ .beat-stat{padding:0 5px}
+ .beat-head .beat-stats{justify-content:space-between}
+ .beat-eyebrow{gap:3px}
+ .beat-choices button{padding:0 2px}
+ .beat-stage-head{flex-wrap:wrap}
+ .beat-hl-checks{grid-template-columns:1fr}
+}
 `
 
     function formatNumber(value) {
@@ -1626,7 +1736,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           h('div', { className: 'beat-detail-title', id: 'beat-detail-title', key: 'title' }, decision.title),
           h('div', { className: 'beat-detail-change', key: 'change' }, `这会改变：${decision.change || '—'}`),
           h('section', { className: 'beat-sec beat-sec-choice', key: 'cur-sec' }, [
-            h('h4', { className: 'beat-sec-t', key: 't' }, '你当时怎么定的'),
+            h('h4', { className: 'beat-sec-t', key: 't' }, decision.receipt?.origin === 'policy' ? '授权内自动选择' : decision.chosen ? '你当时怎么定的' : '等你决定'),
             h('div', { className: 'beat-cur', 'data-state': decision.chosen ? 'committed' : 'open', key: 'cur' }, [
               h('span', { className: 'beat-cur-mark', key: 'm' }, decision.chosen ? '✓' : '·'),
               h('div', { className: 'beat-cur-grow', key: 'g' }, [
@@ -1637,6 +1747,15 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                 ? (decision.chosen.source === 'author-custom' ? '作者自定' : '已落账')
                 : (decision.pendingCustom ? '待补结构' : '待问')),
             ]),
+            decision.recommendation ? h('div', { key: 'recommendation', className: 'beat-recommend' }, [
+              h('strong', { key: 'why' }, `推荐「${decision.recommendation.label}」`),
+              h('div', { key: 'reason' }, decision.recommendation.reason),
+              decision.receipt?.origin === 'policy'
+                ? h('div', { key: 'policy' }, `${decision.receipt.policy?.mode === 'auto' ? '全自动' : '半自动'} · ${decision.routing?.reason ?? '按当时授权采用'}`)
+                : null,
+            ]) : null,
+            !decision.chosen && !decision.pendingCustom ? h('div', { key: 'handoff', className: 'beat-mode-tip' },
+              decision.routing?.grantId ? '尚未落账。处理时会重新核对授权和正文。' : `${decision.routing?.reason ?? '手动选择'} · 请在对话里回答`) : null,
             decision.pendingCustom ? h('div', { className: 'beat-custom', key: 'custom-pending' }, [
               h('div', { className: 'beat-custom-k', key: 'k' }, '作者自定 · 原文已入账，待补结构化变化'),
               h('div', { className: 'beat-custom-text', key: 't' }, decision.pendingCustom.text),
@@ -1957,7 +2076,12 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       ])
     }
 
-    function BeatPanel({ sessionId, remote }) {
+    // 宿主复用页签。切换会话时整棵面板换 key，旧请求、草稿和确认框都留在原会话。
+    function BeatPanel(props) {
+      return h(BeatWorkspace, { ...props, key: sessionIdOf(props.sessionId) })
+    }
+
+    function BeatWorkspace({ sessionId, remote }) {
       const sid = sessionIdOf(sessionId)
       const [view, setView] = React.useState({ phase: 'loading', data: null, error: null })
       const [open, setOpen] = React.useState(null)
@@ -1989,10 +2113,11 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       const seq = React.useRef(0)
       const chapterSeq = React.useRef(0)
       const decisionReturnFocusRef = React.useRef(null)
+      const stageRef = React.useRef(null)
 
       const loadChapter = async (chapter, force) => {
         if (!sid || !remote || typeof remote.chapter !== 'function') return
-        if (!force && chapters[chapter] && chapters[chapter].phase !== 'error') return
+        if (!force && chapters[chapter]?.phase === 'ready') return
         setChapters((prev) => ({ ...prev, [chapter]: { phase: 'loading', data: prev[chapter]?.data ?? null, error: null } }))
         const my = ++chapterSeq.current
         try {
@@ -2015,10 +2140,24 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         try {
           const data = unwrap(await remote.overview(sid))
           if (my !== seq.current) return
+          if (view.data?.book && view.data.book !== data.book) {
+            chapterSeq.current++
+            setChapters({})
+            setOpen(data.currentChapter)
+            setSheet(null)
+            setSelected(null)
+            setOldLine(null)
+            setNotice(null)
+            setFilter('all')
+            clearSearch()
+          }
           setView({ phase: 'ready', data, error: null })
-          setOpen((prev) => (prev == null ? (data.currentChapter ?? data.chapters?.[0]?.chapter ?? null) : prev))
+          setOpen((prev) => data.chapters?.some((row) => row.chapter === prev) ? prev
+            : (data.currentChapter ?? data.chapters?.[0]?.chapter ?? null))
         } catch (error) {
           if (my !== seq.current) return
+          setSheet(null)
+          setOldLine(null)
           setView({ phase: 'error', data: null, error: String(error?.message ?? error) })
         }
       }
@@ -2065,6 +2204,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         const q = String(value ?? '')
         setSearchQ(q)
         if (searchTimer.current) clearTimeout(searchTimer.current)
+        const my = ++searchSeq.current
         const query = q.trim()
         if (!query) {
           setSearch({ phase: 'idle', q: '', data: null, error: null })
@@ -2075,7 +2215,6 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
             setSearch({ phase: 'error', q: query, data: null, error: 'remote 未就绪：请重载后端。' })
             return
           }
-          const my = ++searchSeq.current
           setSearch({ phase: 'loading', q: query, data: null, error: null })
           try {
             const data = unwrap(await remote.search(sid, { q: query, limit: 20 }))
@@ -2102,12 +2241,15 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       }
 
       const switchTab = (tab) => {
+        clearSearch()
         setActiveTab(tab)
         if (tab === 'timeline') loadTimeline()
         if (tab === 'health') loadHealth(open ?? view.data?.currentChapter ?? null)
       }
 
       const refreshAll = async () => {
+        chapterSeq.current++
+        setChapters({})
         setTimeline({ phase: 'idle', data: null, error: null })
         setHealth({ phase: 'idle', data: null, error: null })
         clearSearch()
@@ -2131,15 +2273,39 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         setSearchQ('')
         if (searchTimer.current) clearTimeout(searchTimer.current)
         load()
-        return () => { seq.current += 1; chapterSeq.current += 1 }
+        return () => {
+          seq.current++; chapterSeq.current++; searchSeq.current++
+          clearTimeout(searchTimer.current)
+        }
       }, [sid])
 
+      useSessionSync(sid, () => {
+        if (!searchQ.trim() && !sheet && !oldLine) return refreshAll()
+        // 不打断输入、搜索和影响预览；写操作仍核对预览版本。
+        return load()
+      })
       React.useEffect(() => {
-        if (open == null) return
-        loadChapter(open)
-      }, [open, sid])
+        if (open == null || !view.data?.book) return
+        loadChapter(open, true)
+      }, [open, sid, view.data])
+      React.useEffect(() => {
+        const expires = view.data?.participation?.expiresAt
+        if (!expires) return
+        const timer = setTimeout(() => syncSession(sid), Math.max(100, expires - Date.now() + 100))
+        return () => clearTimeout(timer)
+      }, [view.data?.participation?.expiresAt, sid])
+      React.useEffect(() => {
+        if (!selected || activeTab !== 'map') return
+        const stage = stageRef.current
+        if (stage) {
+          stage.scrollIntoView?.({ block: 'start' })
+          stage.focus?.({ preventScroll: true })
+        }
+      }, [selected, activeTab, chapters])
+
 
       const toggle = (chapter) => {
+        setSelected(null)
         setOpen((prev) => (prev === chapter ? null : chapter))
       }
 
@@ -2308,11 +2474,13 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
 
       const header = h('div', { className: 'beat-head', key: 'head' }, [
         h('div', { className: 'beat-top beat-eyebrow', key: 'top' }, [
-          h('span', { key: 'label' }, '拍板台 · DECISION LEDGER'),
+          h(FlagIcon, { key: 'flag', size: 15 }),
+          h('strong', { key: 'label' }, '拍板台'),
           h('span', { className: 'beat-spacer', key: 's' }),
+          h(BeatModeButton, { key: 'power', sessionId: sid, remote, compact: true }),
           h('button', {
             key: 'refresh', type: 'button', className: 'beat-icon', title: '刷新账本',
-            onClick: () => refreshAll(), 'aria-label': '刷新账本',
+            onClick: () => syncSession(sid), 'aria-label': '刷新账本',
           }, h(RefreshIcon)),
           h('button', {
             key: 'paper', type: 'button', className: 'beat-icon', title: '底色主题',
@@ -2323,12 +2491,11 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
             title: label, 'aria-label': label, onClick: () => choosePaper(name),
           }, label))) : null,
         ]),
-        h('div', { className: 'beat-eyes', key: 'eyes' }, [
+        data?.book ? h('div', { className: 'beat-eyes', key: 'eyes' }, [
           h('div', { className: 'beat-chap-grow', key: 'grow' }, [
-            h('div', { className: 'beat-book', key: 'book' }, data?.book ?? '还没有拍板账本'),
+            h('div', { className: 'beat-book', key: 'book' }, data?.book ?? (view.phase === 'loading' ? '正在读取…' : '开始写作')),
             h('div', { className: 'beat-sub', key: 'sub' }, [
-              h('span', { className: 'beat-mode', 'data-on': data?.on ? '1' : '0', key: 'mode' }, [h('i', { key: 'dot' }), `拍板：${data?.on ? '开' : '关'}`]),
-              h('span', { className: 'beat-dotsep', key: 'dot1' }),
+              data?.managed ? h('span', { key: 'mode' }, '故事总控') : null,
               h('span', { key: 'updated' }, data?.bookUpdatedAt ? `更新 ${formatTime(data.bookUpdatedAt)}` : '本地账本'),
               h('span', { className: 'beat-dotsep', key: 'dot2' }),
               data?.currentChapter
@@ -2336,19 +2503,20 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                 : h('span', { key: 'current' }, '暂无在写章节'),
             ]),
           ]),
-          h(Ring, { key: 'ring', done: stats.committed, total: stats.decisions }),
-        ]),
-        h('div', { className: 'beat-stats', key: 'stats' }, [
+          stats.decisions ? h(Ring, { key: 'ring', done: stats.committed, total: stats.decisions }) : null,
+        ]) : null,
+        data?.book ? h('div', { className: 'beat-stats', key: 'stats' }, [
           h('div', { className: 'beat-stat', key: 'ch' }, [h('b', { key: 'b' }, formatNumber(stats.chapters)), h('span', { key: 's' }, '章')]),
           h('div', { className: 'beat-stat', key: 'de' }, [h('b', { key: 'b' }, formatNumber(stats.decisions)), h('span', { key: 's' }, '决策')]),
           h('div', { className: 'beat-stat t-jade', key: 'se' }, [h('b', { key: 'b' }, formatNumber(stats.segments)), h('span', { key: 's' }, '段落')]),
           h('div', { className: 'beat-stat t-amber', key: 'chars' }, [h('b', { key: 'b' }, formatNumber(stats.chars)), h('span', { key: 's' }, '字')]),
-        ]),
-        h('div', { className: 'beat-tabs', key: 'tabs', role: 'tablist', 'aria-label': '账本视图' }, [
+        ]) : null,
+        data ? h(BeatParticipation, { key: `${data.book}:${data.revision}:${data.on}:${data.participation?.mode}`, data, sid, remote }) : null,
+        data?.book ? h('div', { className: 'beat-tabs', key: 'tabs', role: 'tablist', 'aria-label': '账本视图' }, [
           h('button', { key: 'map', type: 'button', className: 'beat-tab', 'data-a': activeTab === 'map' ? '1' : '0', role: 'tab', 'aria-selected': activeTab === 'map', onClick: () => switchTab('map') }, [h(TabIcon, { key: 'icon', name: 'map' }), '决策地图']),
           h('button', { key: 'timeline', type: 'button', className: 'beat-tab', 'data-a': activeTab === 'timeline' ? '1' : '0', role: 'tab', 'aria-selected': activeTab === 'timeline', onClick: () => switchTab('timeline') }, [h(TabIcon, { key: 'icon', name: 'timeline' }), '时间线', h('b', { key: 'count' }, formatNumber(timeline.data?.total ?? stats.decisions))]),
           h('button', { key: 'health', type: 'button', className: 'beat-tab', 'data-a': activeTab === 'health' ? '1' : '0', role: 'tab', 'aria-selected': activeTab === 'health', onClick: () => switchTab('health') }, [h(TabIcon, { key: 'icon', name: 'health' }), '体检', health.phase === 'ready' && health.data?.counts ? (health.data.counts.block + health.data.counts.warn > 0 ? h('b', { key: 'count', className: 'beat-tab-warn' }, `${health.data.counts.block + health.data.counts.warn}`) : null) : null]),
-        ]),
+        ]) : null,
       ])
 
       let body
@@ -2361,8 +2529,17 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         ])
       } else if (!data?.book) {
         body = h('div', { className: 'beat-empty', key: 'empty' }, [
-          h('b', { key: 't' }, '这本书还没有拍板账本'),
-          h('div', { key: 's' }, '开启拍板后，AI 遇到会改变走向的岔路会先来问你；决策会记在这里。'),
+          h('div', { key: 'lead', className: 'beat-intro' }, [
+            h('b', { key: 't' }, data.on ? '拍板已就绪' : '从第一个岔路开始'),
+            h('p', { key: 's' }, data.on ? '在对话里写下开场。开场段登记后，就可以为这一章设置选择方式。' : '开启拍板，在对话里写故事。走到岔路时，你可以选一个方向，也可以写自己的答案。'),
+            h('div', { key: 'example', className: 'beat-example' }, [
+              h('small', { key: 'label' }, '示例 · 渡口夜航'),
+              h('strong', { key: 'question' }, '小满从哪里过河？'),
+              h('div', { key: 'a' }, '走栈桥，赶上最后一班船。'),
+              h('div', { key: 'b' }, '走河堤，从高处看清对岸。'),
+            ]),
+            h('p', { key: 'history' }, '这里会记下每次选择和理由，方便回看、改选和续写。'),
+          ]),
         ])
       } else if (searchQ.trim()) {
         const result = search.data
@@ -2370,6 +2547,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         const jumpTo = (hit) => {
           if (!Number.isInteger(hit.chapter)) return
           setActiveTab('map')
+          setFilter('all')
           setOpen(hit.chapter)
           setSelected(hit.kind === 'decision' ? hit.id : null)
           clearSearch()
@@ -2426,7 +2604,9 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
               ? { className: 'warn', text: `待拍板 ${chapter.open}` }
               : chapter.legacy && chapter.noAnchor > 0
                 ? { className: 'muted', text: `旧账 ${chapter.noAnchor}` }
-                : { className: 'ok', text: '已拍板' }
+                : chapter.decisions === 0
+                  ? { className: 'muted', text: chapter.segments ? '写作中' : '未开始' }
+                  : { className: 'ok', text: '已拍板' }
           const tone = chapter.stale
             ? 'stale'
             : chapter.open > 0
@@ -2489,8 +2669,8 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           const rejected = chapterState.data?.rejectedCandidates ?? []
           const voiceFit = chapterState.data?.voiceFit
           rows.push(h('div', { className: 'beat-decs', key: `decs-${chapter.chapter}` }, [
-            voiceFit ? h('div', { className: 'beat-voice-status', 'data-available': voiceFit.available ? '1' : '0', key: 'voice-status' }, [
-              h('b', { key: 'label' }, voiceFit.available ? `voice ${voiceFit.label} · v${voiceFit.profileVersion ?? '—'}` : '仅建议/未接入'),
+            voiceFit?.available ? h('div', { className: 'beat-voice-status', 'data-available': voiceFit.available ? '1' : '0', key: 'voice-status' }, [
+              h('b', { key: 'label' }, `文风建议 · ${voiceFit.label} · v${voiceFit.profileVersion ?? '—'}`),
               h('span', { key: 'message' }, voiceFit.message ?? voiceFit.reason ?? '使用默认顺序，voice 不影响拍板数据。'),
             ]) : null,
             decisions.length === 0
@@ -2505,6 +2685,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                   key: 'row',
                   'data-a': active ? '1' : '0',
                   'data-state': decisionState,
+                  'aria-expanded': active,
                   role: 'button',
                   tabIndex: 0,
                   onClick: (event) => {
@@ -2532,13 +2713,13 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                         className: 'beat-kind',
                         style: { '--beat-kind': kindTone(decision.kind) },
                       }, decision.kind),
+                      decision.receipt?.origin === 'policy' ? h('span', { key: 'policy', className: 'beat-kind' }, '自动选择') : null,
                       (decision.chosen?.source === 'author-custom' || decision.pendingCustom)
                         ? h('span', { key: 'custom', className: 'beat-kind beat-kind-custom' }, '作者自定')
                         : null,
-                      (decision.chosen?.changes?.length ?? 0) > 0 ? h('span', { key: 'chg' }, `改了 ${formatNumber(decision.chosen.changes.length)} 处`) : null,
+                      !decision.chosen && decision.recommendation ? h('span', { key: 'recommended' }, '有推荐') : null,
                       (decision.chosen?.changes?.length ?? 0) > 0 ? h('span', { className: 'sep', key: 's1' }, '·') : null,
                       h('span', { key: 'chars' }, decision.segment ? `${formatNumber(decision.segment.chars)} 字` : '无正文锚点'),
-                      decision.chosen?.changes?.length ? h('span', { className: 'sep', key: 's2' }, '·') : null,
                       decision.legacy ? h('span', { key: 'legacy', style: { color: 'var(--beat-warn)' } }, '· 旧账') : null,
                     ]),
                   ]),
@@ -2566,7 +2747,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           const state = chapters[selectedOwner.chapter]
           const list = state.data.decisions
           const decision = list.find((entry) => entry.id === selected)
-          rows.push(h('div', { className: 'beat-stage', key: 'stage' }, [
+          rows.push(h('div', { className: 'beat-stage', key: 'stage', ref: stageRef, tabIndex: -1, 'aria-label': '当前决策详情' }, [
             h('div', { className: 'beat-stage-head', key: 'head' }, [
               h('span', { className: 'beat-stage-title', key: 't' }, ['当前分镜：', h('b', { key: 'b' }, decision.title)]),
               h('span', { className: 'beat-spacer', key: 's' }),
@@ -2763,7 +2944,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           h('span', { key: 'message' }, data.transactionStatus.quarantine?.reason ?? data.transactionStatus.error ?? `事务 ${data.transactionStatus.latest?.txId ?? '未知'} · ${data.transactionStatus.latest?.stage ?? '状态待核验'}。写入与重复回退已暂停。`),
           h('button', { key: 'refresh', type: 'button', onClick: refreshAll }, '刷新状态'),
         ]) : null,
-        activeTab === 'map' ? h('div', { className: 'beat-search', key: 'search' }, [
+        data?.book && activeTab === 'map' ? h('div', { className: 'beat-search', key: 'search' }, [
           h('svg', { className: 'beat-search-ico', key: 'icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': 'true' },
             h('circle', { cx: 11, cy: 11, r: 6 }), h('path', { d: 'M16 16l4 4' })),
           h('input', {
@@ -2793,8 +2974,8 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           h('button', { key: 'x', type: 'button', onClick: () => setNotice(null), title: '关闭' }, '×'),
           notice.resumeError ? h('div', { className: 'beat-notice-err', key: 'err' }, notice.resumeError) : null,
         ]) : null,
-        data && !data.on ? h('div', { className: 'beat-banner', key: 'banner' }, '拍板：关 · 只能查看，不能回退或改选') : null,
-        activeTab === 'map' && !searchQ.trim() ? h('div', { className: 'beat-filters', key: 'filters' }, [
+        data?.book && !data.on ? h('div', { className: 'beat-banner', key: 'banner' }, '当前只读 · 开启拍板后可回退或改选') : null,
+        data?.book && activeTab === 'map' && !searchQ.trim() ? h('div', { className: 'beat-filters', key: 'filters' }, [
           ...[
             ['all', '全部', stats.decisions],
             ['open', '待拍板', stats.open],
@@ -2805,13 +2986,18 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
             type: 'button',
             className: 'beat-chip',
             'data-a': filter === id ? '1' : '0',
-            onClick: () => setFilter(id),
+            'aria-pressed': filter === id,
+            onClick: () => {
+              setFilter(id)
+              setSelected(null)
+              if (id === 'open') setOpen(allChapters.find((item) => item.open > 0)?.chapter ?? null)
+            },
           }, [h('span', { key: 'l' }, label), h('b', { key: 'c' }, formatNumber(count))])),
           h('span', { className: 'beat-sort', key: 'sort' }, '按章倒序'),
         ]) : null,
         body,
         h('div', { className: 'beat-foot', key: 'foot' }, [
-          h('span', { key: 'l' }, data?.book ? 'book.json' : '未连接账本'),
+          h('span', { key: 'l' }, data?.book ? `已定 ${stats.committed} 项 · 待选 ${stats.open} 项` : '本地保存'),
           h('span', { className: 'beat-spacer', key: 's' }),
           h('span', { key: 'v' }, `v${PLUGIN_VERSION}`),
         ]),
@@ -2847,15 +3033,16 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
     function BeatOpenButton({ open }) {
       return h('button', {
         type: 'button',
-        title: '打开拍板台（决策地图 / 回退 / 改选）',
+        title: '打开拍板台 · 选择模式、回看和改选',
+        'aria-label': '打开拍板台',
         onClick: () => {
           try { open?.() } catch (error) { console.error('[novel-beat] openTab 失败', error) }
         },
         style: {
-          height: 24,
+          height: 28,
           marginRight: 6,
-          padding: '0 8px',
-          borderRadius: 6,
+          padding: '0 11px',
+          borderRadius: 14,
           border: '1px solid color-mix(in srgb, currentColor 20%, transparent)',
           background: 'transparent',
           color: 'inherit',
@@ -2866,7 +3053,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           alignItems: 'center',
           gap: 5,
         },
-      }, [h(FlagIcon, { key: 'icon', size: 11 }), '拍板台'])
+      }, [h(FlagIcon, { key: 'icon', size: 14 }), '拍板台'])
     }
 
     /**
@@ -2983,6 +3170,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         ctx.slots.inject('conversation.input.left', () => ctx.slots.register(
           { name: 'conversation.input.left', id: 'dsh-novel-beat-mode', order: 20, label: '拍板' },
           (props) => h(BeatModeButton, {
+            key: sessionIdOf(props?.sessionId ?? props?.session?.sessionId),
             sessionId: props?.sessionId ?? props?.session?.sessionId,
             remote,
           }),
@@ -2990,6 +3178,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
           { name: 'conversation.input.dock', id: 'dsh-novel-beat-segments', order: 40, label: '拍板台' },
           (props) => h(BeatSegmentBar, {
+            key: sessionIdOf(props?.sessionId ?? props?.session?.sessionId),
             sessionId: props?.sessionId ?? props?.session?.sessionId,
             remote,
           }),
@@ -3024,7 +3213,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                 id: TAB_ID,
                 order: 10,
                 title: () => TAB_TITLE,
-                description: () => '按章看决策点、回退与改选',
+                description: () => '开启拍板，选择手动、半自动或全自动，回看并改选故事走向',
               }],
             }), 'novel-beat: tab type')
             scoped.effect(() => scoped.slots.inject('sidebar.right.pane.tab', () => scoped.slots.register(

@@ -8,9 +8,38 @@
 
 拍板识别会改变故事走向的分叉，记录选定方向、相关事实与后续义务。它服务于作者已有的写作流程，不替作者生成整章正文。
 
-**版本口径：** 本文件描述 **0.13.3**。发布渠道与版本号以官方 npm registry 和 GitHub 标签为准；正文里的测试数字是本地实跑结果，不是 npm 上的安装状态。
+**v0.14.0** 新增三种选择方式。可以在右栏为本章授权，随时切回手动。见[更新记录](./CHANGELOG.md)。
 
-## 本版本（v0.13.3）
+## 选择哪些事交给 AI
+
+点输入框旁的「开启拍板」，或从会话顶部打开「拍板台」再开启。装有故事总控时按总控的实际状态显示，用 `/cue on` 或 `/cue off` 控制。
+
+开场段展示并登记后，在右栏为当前章选择参与方式。写到岔路时，模型提交候选和推荐理由，插件逐条处理。
+
+| 方式 | 插件如何处理 |
+| --- | --- |
+| 手动选择（默认） | 每个岔路都在对话中问你。可以点选，也可以写自己的走向。 |
+| 半自动 | 仅对动作、状态类的单一位置变化采用推荐，例如选择过河路线。 |
+| 全自动（授权内） | 在半自动的基础上，也可采用单一时序、物品数量或持有者变化的推荐。 |
+
+点半自动或全自动后，先核对书名和章号，再点「确认授权」。每次限当前会话、工作区、书和章，**30 分钟内最多代选 5 次**。只处理授权后新登记的岔路。切回手动、关闭拍板、会话销毁或宿主重启后需要重新授权。过期和用完次数均回到手动。
+
+没有明确推荐、牵涉多项变化、承诺或身份揭露、作者插入或回退重开的选择仍交给你。识别依赖结构化信息和关键词，可能漏掉隐含的剧情后果，重要章节建议保持手动。证据过期或正文改变会停止提交。自动选择只记录决定和设定，展示正文、段落登记、回退确认仍逐步执行。
+
+地图、详情与时间线区分自动选择和人工回答。输入框的「回退末段」会先显示目标，取消不会修改正文。若末段后有未登记文字，请先核对并登记。
+
+### 命令示例
+
+```text
+/beat mode
+/beat mode 半自动 1 渡口夜航
+/beat mode 全自动 1 渡口夜航
+/beat mode 手动
+```
+
+上面是不同操作，择一使用。带书名、章号的命令会直接授权，必须与当前书和章完全一致。英文参数也支持 `every`、`critical`、`auto`。`/beat voice auto` 只切换选项写法。
+
+## 旧版本（v0.13.3）
 
 修复 DSH 桌面端把带参数的 `/beat` 指令作为普通消息发送的问题。见[更新记录](./CHANGELOG.md)。
 
@@ -100,20 +129,20 @@
 
 拍板默认关闭。安装后，在重要剧情节点启用即可。
 
-### 1. 安装 v0.13.3
+### 1. 安装 v0.14.0
 
 需要 DeepSeek Harness。拍板可以独立安装，其他小说插件均为可选。
 
 **从 npm 安装：**
 
 ```bash
-dsh plugin --profile web add dsh-novel-beat@0.13.3
+dsh plugin --profile web add dsh-novel-beat@0.14.0
 ```
 
 **或固定到 GitHub 标签：**
 
 ```bash
-dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
+dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.14.0"
 ```
 
 以上命令适用于 web 配置。桌面版请在应用内的「插件」页面安装或升级 `dsh-novel-beat`。不带版本号会跟随 npm latest；GitHub main 与本地源码不是固定发布版。
@@ -138,7 +167,7 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 
 ### 4. 打开右栏「拍板台」
 
-右栏用于查看地图、时间线、体检、历史和回退影响。它不提供选择按钮，也不提供自定义输入框；决策与自定义回答都在对话里完成。
+右栏提供启停、选择方式、地图、时间线、体检、历史和回退影响。需要作者决定时，仍在对话里点选或输入自己的答案。
 
 ## 一个写作场景
 
@@ -168,7 +197,8 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 | 命令 | 作用 |
 |---|---|
 | `/beat on` / `/beat off` | 开关拍板模式。 |
-| `/beat status` | 查看状态、正文目录和本章待办。 |
+| `/beat status` | 查看状态、选择方式、正文目录和本章待办。 |
+| `/beat mode` | 查询当前授权。`/beat mode 手动` 撤销，半自动、全自动需带章号和书名。 |
 | `/beat voice auto` / `/beat voice off` | 选项写法跟随已确认文风 / 强制中性（默认 auto）。 |
 | `/beat body <路径>` | 添加受保护的正文目录。 |
 | `/beat body reset` | 恢复默认 正文 目录。 |
@@ -176,16 +206,16 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 | `/beat revert [段号]` | 回退指定段及后续段落；省略时处理本章最后一段。 |
 | `/beat fork <要决定什么>` | 请求对话整理一个新的决定点。 |
 
-回退会改正文。命令可用 ! 重新定位：按登记原文定位，只有唯一命中才继续；找不到或多处匹配均拒绝。先备份并核对目标。段落状态栏显示章节、登记段落和字数，并可用「重写这一段」「刷新」；可与右栏并开。
+回退会改正文。命令可用 ! 重新定位：按登记原文定位，只有唯一命中才继续；找不到或多处匹配均拒绝。先备份并核对目标。段落状态栏显示章节、登记段落和字数，并可用「回退末段」「刷新」；可与右栏并开。
 
 ## 适合谁，以及它的边界
 
 适合希望自己掌握关键剧情、同时借助 AI 写长篇的作者。短篇或单段生成不必增加这套流程。
 
 - **正文由作者与 AI 写。** 拍板记录选择和核对结果。
-- **剧情方向由作者确认。** 未答决定不能视为已确认事实。
+- **剧情选择由作者掌握。** 只有作者回答或授权内采用的推荐才会成为已选走向。自动选择单独标注来源。
 - **自定义拍板要补结构化变化。** 作者写的是走向，状态变化由模型整理；补完前不能继续写。
-- **文风可能降级。** 没装 voice、没确认档案、接口超时都会回到中性；面板会显示原因。
+- **文风可能降级。** 没装 voice、没确认档案或接口超时都会回到中性。
 - **体检关注结构。** 不评价文笔，也不保证发现所有问题。
 - **回退后需检查后文。** 待复核标记和简报不自动修稿。
 - **功能边界明确。** 不提供一键撤销回退、整本书自动恢复、多条剧情线随意切换、多书面板、决策依赖图、批量拍板或地图导出。
@@ -216,7 +246,7 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 └── quarantine.json   # 恢复失败时的只读隔离标记（如出现）
 ```
 
-0.13.3 使用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
+0.14.0 沿用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
 
 - **本地保存**：插件不主动上传正文；模型请求仍由 DSH 与已配置服务处理。
 - **成对事务**：回退把正文与账本当一对处理：先写事务日志和双快照，再原子替换并回读 hash；恢复失败会隔离该书，只读查看、禁止继续写。
@@ -278,14 +308,14 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 | 项目 | 内容 |
 |---|---|
 | 包名 / 中文名 | dsh-novel-beat / 拍板 |
-| 本版版本 | 0.13.3（以官方 registry 为准） |
+| 当前版本 | 0.14.0 |
 | 运行环境 | DeepSeek Harness |
 | 默认 / 实验工具 | 11 / 13（实验默认关闭） |
 | 账本格式 | `schemaVersion`: 3 |
 | 账本版本 | `book.revision`，成功提交时递增 |
 | 默认状态 | 关闭 |
 | 独立运行 | 支持 |
-| 本地测试 | `npm test`：451/451 |
+| 本地测试 | `npm test`：484/484 |
 
 ### 工具与集成
 
@@ -323,6 +353,7 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 
 ## 版本状态
 
+- **0.14.0** [三种选择方式、作者回执和拍板台交互](./CHANGELOG.md)
 - **0.13.3** [DSH 桌面指令参数兼容修复](./CHANGELOG.md)
 - **0.13.2** [正文回退与账本修复](./CHANGELOG.md)
 - **0.13.1** 文档修正。
@@ -348,12 +379,8 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.13.3"
 
 ## 喜欢它？
 
-欢迎在 [GitHub](https://github.com/DrizzleGig/dsh-novel-beat) 点亮 ⭐，也可提交 [Issue](https://github.com/DrizzleGig/dsh-novel-beat/issues) 或 [PR](https://github.com/DrizzleGig/dsh-novel-beat/pulls)。
+如果拍板帮你理清了剧情分叉，欢迎在 [GitHub](https://github.com/DrizzleGig/dsh-novel-beat) 点亮 ⭐，也可提交 [Issue](https://github.com/DrizzleGig/dsh-novel-beat/issues) 或 [PR](https://github.com/DrizzleGig/dsh-novel-beat/pulls)。
 
 ## 许可证
 
 MIT License，见 [LICENSE](LICENSE)。
-
----
-
-让 AI 帮你展开故事，方向由你决定。
