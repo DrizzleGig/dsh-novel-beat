@@ -209,6 +209,22 @@ test('remote.chapter 只读接 voice 文风排序，接口缺少本会话开关�
   }
 })
 
+test('体检按账本定位中文章名，识别正文漂移，不用同章草稿顶替缺失的原文件', async (t) => {
+  const { dir, book, file, start, resultText, id, agent, remote } = await decisionRemote(t)
+  await executeNext({ dir, book, chapter: 1 }, { agent }, {
+    ask: async ({ questions }) => ({ answers: [{ id: questions[0].id, selected: ['立即告知'] }] }),
+  })
+  await writeFile(join(dir, file), start + resultText)
+  await executeSegment({ dir, book, chapter: 1, file, decisionIds: [id], excerpt: resultText })
+  const check = () => remote.health(agent.id, { chapter: 1 })
+  assert.equal((await check()).textAvailable, true)
+  await writeFile(join(dir, '正文', '第1章_草稿.md'), start + resultText)
+  await writeFile(join(dir, file), start + resultText.replace('获知', '忘记'))
+  assert.ok((await check()).issues.some((issue) => issue.code === 'DRIFT'))
+  await rm(join(dir, file))
+  assert.equal((await check()).textAvailable, false)
+})
+
 test('remote.chapter 标失效证据；impact 与 rewind 拒绝提交，隔离态错误可读', async (t) => {
   const fixture = await decisionRemote(t)
   const { dir, book, file, start, resultText, quote, id, agent, remote } = fixture

@@ -8,11 +8,11 @@
 
 拍板识别会改变故事走向的分叉，记录选定方向、相关事实与后续义务。它服务于作者已有的写作流程，不替作者生成整章正文。
 
-**v0.14.0** 新增三种选择方式。可以在右栏为本章授权，随时切回手动。见[更新记录](./CHANGELOG.md)。
+**v0.14.1** 从输入框上方直达三种选择方式，修复恢复会话后的误提示和正文体检定位。见[更新记录](./CHANGELOG.md)。
 
 ## 选择哪些事交给 AI
 
-点输入框旁的「开启拍板」，或从会话顶部打开「拍板台」再开启。装有故事总控时按总控的实际状态显示，用 `/cue on` 或 `/cue off` 控制。
+点输入框旁的「开启拍板」，再点上方「选择模式」打开右栏。已有对话也可以从会话顶部打开「拍板台」。再次点击绿色电源按钮会关闭拍板并撤销自动授权。装有故事总控时按总控的实际状态显示，用 `/cue on` 或 `/cue off` 控制。
 
 开场段展示并登记后，在右栏为当前章选择参与方式。写到岔路时，模型提交候选和推荐理由，插件逐条处理。
 
@@ -129,20 +129,20 @@
 
 拍板默认关闭。安装后，在重要剧情节点启用即可。
 
-### 1. 安装 v0.14.0
+### 1. 安装 v0.14.1
 
 需要 DeepSeek Harness。拍板可以独立安装，其他小说插件均为可选。
 
 **从 npm 安装：**
 
 ```bash
-dsh plugin --profile web add dsh-novel-beat@0.14.0
+dsh plugin --profile web add dsh-novel-beat@0.14.1
 ```
 
 **或固定到 GitHub 标签：**
 
 ```bash
-dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.14.0"
+dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.14.1"
 ```
 
 以上命令适用于 web 配置。桌面版请在应用内的「插件」页面安装或升级 `dsh-novel-beat`。不带版本号会跟随 npm latest；GitHub main 与本地源码不是固定发布版。
@@ -246,7 +246,7 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.14.0"
 └── quarantine.json   # 恢复失败时的只读隔离标记（如出现）
 ```
 
-0.14.0 沿用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
+0.14.1 沿用 `schemaVersion` 3；账本兼容 v0.7 / v0.8，v0.6 及更早账本会在首次打开时迁移，迁移前留存 `book.json.bak`。升级或大规模改剧情前，备份项目和账本目录。
 
 - **本地保存**：插件不主动上传正文；模型请求仍由 DSH 与已配置服务处理。
 - **成对事务**：回退把正文与账本当一对处理：先写事务日志和双快照，再原子替换并回读 hash；恢复失败会隔离该书，只读查看、禁止继续写。
@@ -308,14 +308,14 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.14.0"
 | 项目 | 内容 |
 |---|---|
 | 包名 / 中文名 | dsh-novel-beat / 拍板 |
-| 当前版本 | 0.14.0 |
+| 当前版本 | 0.14.1 |
 | 运行环境 | DeepSeek Harness |
 | 默认 / 实验工具 | 11 / 13（实验默认关闭） |
 | 账本格式 | `schemaVersion`: 3 |
 | 账本版本 | `book.revision`，成功提交时递增 |
 | 默认状态 | 关闭 |
 | 独立运行 | 支持 |
-| 本地测试 | `npm test`：484/484 |
+| 本地测试 | `npm test`：485/485 |
 
 ### 工具与集成
 
@@ -353,6 +353,7 @@ dsh plugin --profile web add "github:DrizzleGig/dsh-novel-beat#v0.14.0"
 
 ## 版本状态
 
+- **0.14.1** [新会话入口、恢复会话和正文体检修复](./CHANGELOG.md)
 - **0.14.0** [三种选择方式、作者回执和拍板台交互](./CHANGELOG.md)
 - **0.13.3** [DSH 桌面指令参数兼容修复](./CHANGELOG.md)
 - **0.13.2** [正文回退与账本修复](./CHANGELOG.md)

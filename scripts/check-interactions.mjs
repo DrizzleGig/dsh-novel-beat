@@ -92,12 +92,19 @@ try {
   const signatures = await page.evaluate(async () => {
     const slots = {};
     const service = {};
+    let coldStart = true;
     let signatures;
     const context = {
       effect: (fn) => fn(), inject: (_, fn) => fn(context),
       remote: { async $mount({ descriptors }) {
         signatures = descriptors.map(({ method, parameters }) => [method, ...parameters.map((p) => p.name)]);
-        for (const { method } of descriptors) service[method] = (...args) => window.invoke(method, ...args);
+        for (const { method } of descriptors) service[method] = (...args) => {
+          if (method === 'panel' && coldStart) {
+            coldStart = false;
+            return Promise.reject(new Error('会话尚未加载'));
+          }
+          return window.invoke(method, ...args);
+        };
       } },
       slots: { inject: (_, fn) => fn(), register: (options, component) => { slots[options.name] = { options, component }; } },
       get: (name) => ({
@@ -133,6 +140,12 @@ try {
   await page.locator('#left button').click();
   await side.getByText('拍板已就绪').waitFor();
   assert.equal((await remote.status(agent.id)).effective, true);
+  const dock = page.locator('#dock');
+  await dock.getByRole('button', { name: '打开拍板台选择模式' }).waitFor();
+  assert.doesNotMatch(await dock.innerText(), /会话尚未加载/);
+  await page.locator('#side').evaluate((el) => { el.hidden = true; });
+  await dock.getByRole('button', { name: '打开拍板台选择模式' }).click();
+  await side.getByText('拍板已就绪').waitFor();
   await segment(text, []);
   await side.getByText(book, { exact: true }).waitFor({ timeout: 12000 });
   const mode = (rawInput) => command.handler({ agent, rawInput });
@@ -143,6 +156,12 @@ try {
   await click('半自动');
   await snap('02-authorize');
   await click('取消');
+  assert.equal((await remote.status(agent.id)).participation.mode, 'every');
+  await click('半自动');
+  await side.getByText('确认授权').waitFor();
+  await side.evaluate((el) => { el.hidden = true; });
+  await side.getByText('确认授权').waitFor({ state: 'detached' });
+  await dock.getByRole('button', { name: '打开拍板台选择模式' }).click();
   assert.equal((await remote.status(agent.id)).participation.mode, 'every');
   await click('半自动');
   await click('确认授权');
@@ -163,6 +182,10 @@ try {
   }] });
   await click('刷新账本');
   await side.locator('.beat-dec').waitFor();
+  await side.getByRole('tab', { name: /体检/ }).click();
+  await side.getByRole('button', { name: '查看对应决策' }).first().click();
+  await side.locator('.beat-stage-title').getByText('小满从哪里过河？').waitFor();
+  await click('收起详情');
   assert.equal((await execute('beat_next', {})).origin, 'policy');
   await segment(extra, plan.ids);
   await click('刷新账本');

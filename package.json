@@ -1,6 +1,6 @@
 {
   "name": "dsh-novel-beat",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "AI 写小说，关键剧情由你拍板。右栏按章选择手动、半自动或授权内全自动，回看推荐依据和实际选择。改选前预览正文和设定变化，确认后回退，旧线可查。默认关闭。",
   "type": "module",
   "main": "index.js",

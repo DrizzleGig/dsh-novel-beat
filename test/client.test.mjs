@@ -108,6 +108,7 @@ test('client mounts the remote, reads remote.beatMode and registers the button',
   assert.equal(bar.options.id, 'dsh-novel-beat-segments')
   assert.equal(bar.options.name, 'conversation.input.dock')
   assert.equal(typeof bar.component, 'function')
+  assert.equal(bar.component({ sessionId: 'test' }).props.open, null, '没有右侧栏时不提供无效入口')
 
   assert.equal(typeof cleanups[0], 'function')
   cleanups[0]()
@@ -211,6 +212,10 @@ test('client registers the right sidebar tab, body and header entry when the sea
   assert.equal(tree.type, 'div')
   assert.equal(tree.props.className, 'beat-root')
 
+  const dock = handle.registrations.find((entry) => entry.options.name === 'conversation.input.dock')
+  const bar = dock.component({ sessionId: 'session-1' })
+  bar.props.open()
+  assert.equal(events.at(-1), 'openTab:novel-beat', '新会话无需依赖顶部工具栏即可直达右栏')
   const header = scopedSlots.find((entry) => entry.options.id === 'dsh-novel-beat-open')
   assert.ok(header, '会话头入口未注册')
   header.options.inject().open()

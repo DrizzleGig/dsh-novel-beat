@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     // 版本号只在这里出现一次；test/client-version.test.mjs 会核对它和 package.json 一致。
-    const PLUGIN_VERSION = '0.14.0'
+    const PLUGIN_VERSION = '0.14.1'
 
     // Keep this contract in sync with lib/remote-contract.js. It is duplicated
     // because this browser factory cannot import a relative Host module.
@@ -207,11 +207,15 @@ window.__ModuleLoader__.load({
           setState(value)
           setError(null)
           const stamp = JSON.stringify([value.effective, value.on, value.managed, value.activity, value.participation])
+          const recovered = !compact && lastStatus.current === 'unavailable'
           const changed = lastStatus.current && lastStatus.current !== stamp
           lastStatus.current = stamp
-          if (toggle || (watch && changed)) syncSession(sid)
+          if (toggle || (watch && changed) || recovered) syncSession(sid)
         } catch (err) {
-          if (my === seq.current) setError(String(err?.message ?? err))
+          if (my === seq.current) {
+            lastStatus.current = 'unavailable'
+            setError(String(err?.message ?? err))
+          }
         } finally {
           clearTimeout(timeout)
           if (toggle) { pending.current = false; setBusy(false) }
@@ -259,6 +263,17 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState('')
       const lock = React.useRef(false)
+      const root = React.useRef(null)
+      // DSH 会保留隐藏的页签。离开会话后，未确认的授权需要重新选择。
+      React.useEffect(() => {
+        const el = root.current
+        if (!draft || !el || typeof IntersectionObserver !== 'function') return
+        const observer = new IntersectionObserver(() => {
+          if (!el.getClientRects().length) setDraft(null)
+        })
+        observer.observe(el)
+        return () => observer.disconnect()
+      }, [draft])
       const view = data.participation ?? {}
       const mode = view.mode ?? 'every'
       const grant = mode !== 'every'
@@ -291,7 +306,7 @@ window.__ModuleLoader__.load({
         : !data.currentChapter ? '登记开场段后，可为本章开启自动选择。'
           : grant ? `第 ${view.chapter} 章 · 还可代选 ${view.remaining} 次 · ${new Date(view.expiresAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 到期`
             : description
-      return h('div', { className: 'beat-participation', 'aria-busy': busy,
+      return h('div', { className: 'beat-participation', ref: root, 'aria-busy': busy,
         onKeyDown: (event) => { if (draft && event.key === 'Escape') { event.stopPropagation(); setDraft(null) } },
       }, [
         h('div', { key: 'options', className: 'beat-choices', role: 'group', 'aria-label': '选择方式' },
@@ -313,23 +328,32 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    function BeatSegmentBar({ sessionId, remote }) {
+    function BeatSegmentBar({ sessionId, remote, open }) {
       const sid = sessionIdOf(sessionId)
       const [state, setState] = React.useState(null)
       const [confirm, setConfirm] = React.useState(false)
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState('')
+      const [loadError, setLoadError] = React.useState('')
       const seq = React.useRef(0)
       const pending = React.useRef(false)
       const load = async () => {
         if (!sid || !remote) return
         const my = ++seq.current
         setConfirm(false)
-        try {
-          const value = unwrap(await remote.panel(sid))
-          if (my === seq.current) setState(value)
-        } catch (err) {
-          if (my === seq.current) { setState(null); setNotice(String(err?.message ?? err)) }
+        // 桌面恢复会话时，输入框有时先于 agent 创建。只重试只读查询。
+        const delays = [0, 350, 1200]
+        for (const delay of delays) {
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+          if (my !== seq.current) return
+          try {
+            const value = requireBusinessOk(unwrap(await remote.panel(sid)))
+            if (my === seq.current) { setState(value); setLoadError('') }
+            return
+          } catch (err) {
+            if (my !== seq.current) return
+            if (delay === delays.at(-1)) { setState(null); setLoadError(String(err?.message ?? err)) }
+          }
         }
       }
       useSessionSync(sid, load)
@@ -349,7 +373,7 @@ window.__ModuleLoader__.load({
           await load()
         } finally { pending.current = false; setBusy(false) }
       }
-      if (!state?.on && !(!state && notice)) return null
+      if (!state?.on && !loadError) return null
       const button = (label, onClick, danger = false) => h('button', {
         type: 'button', key: label, onClick, disabled: busy,
         style: { cursor: busy ? 'wait' : 'pointer', padding: '3px 8px', borderRadius: 6,
@@ -359,7 +383,8 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 12, flexWrap: 'wrap', padding: '4px 0' } }, [
         h('span', { key: 'text', style: { flex: '1 1 140px', overflowWrap: 'anywhere' } }, confirm
           ? `回退《${state.book}》第 ${state.chapter} 章末段 ${state.chars} 字？将删除该段正文并撤回对应选择。`
-          : state?.text),
+          : loadError || state?.text),
+        !confirm && open ? h(BeatOpenButton, { key: 'modes', open, dock: true }) : null,
         confirm ? button('取消', () => setConfirm(false)) : button('刷新', () => { setNotice(''); load() }),
         confirm ? button('确认回退', revert, true) : state?.lastId ? button('回退末段', () => { setNotice(''); setConfirm(true) }) : null,
         notice ? h('span', { key: 'notice', role: 'status', style: { flexBasis: '100%' } }, notice) : null,
@@ -1366,7 +1391,6 @@ body[data-ds-dark-theme] .beat-root{
 /* ===== UI v5：底色主题 / 旗帜 / 时间线·体检卡片化 ===== */
 
 /* 底色托盘 */
-.beat-paper-dot{display:block;width:13px;height:13px;border-radius:50%;background:var(--beat-paper);border:1px solid var(--beat-line-2);box-shadow:inset 0 0 0 2px var(--beat-card)}
 .beat-papers{position:absolute;top:44px;right:14px;z-index:20;display:flex;flex-wrap:wrap;gap:6px;padding:10px;border:1px solid var(--beat-line-2);border-radius:12px;background:var(--beat-card);box-shadow:0 12px 30px color-mix(in srgb,var(--beat-ink) 16%,transparent)}
 .beat-paper-swatch{width:56px;height:40px;border-radius:8px;border:1px solid var(--beat-line-2);cursor:pointer;font-size:9.5px;color:#5b5245;display:flex;align-items:flex-end;justify-content:center;padding-bottom:3px}
 .beat-paper-swatch:hover{outline:2px solid var(--beat-primary-line)}
@@ -1577,7 +1601,8 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       ['NO_ANCHOR', '旧账锚点'],
     ]
 
-    const HEALTH_LABELS = Object.fromEntries(HEALTH_CHECKS)
+    const HEALTH_LABELS = { ...Object.fromEntries(HEALTH_CHECKS), TEXT_UNAVAILABLE: '正文暂不可读' }
+    const DECISION_ISSUES = new Set(['OPEN_DECISION', 'AWAITING_SEGMENT', 'PENDING_CONFIRM', 'NO_ANCHOR'])
 
     function timelineFilterMatch(entry, filter) {
       if (filter === 'all') return true
@@ -2485,7 +2510,11 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           h('button', {
             key: 'paper', type: 'button', className: 'beat-icon', title: '底色主题',
             onClick: () => setPaperOpen((open) => !open), 'aria-label': '底色主题',
-          }, h('span', { className: 'beat-paper-dot', 'aria-hidden': 'true' })),
+            'aria-expanded': paperOpen, 'aria-haspopup': 'menu',
+          }, h('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+            h('path', { key: 'rim', d: 'M12 2a10 10 0 1 0 0 20c2 0 2.6-1.5 1.7-3-1-1.7 0-3 1.8-3H18c2.6 0 4-1.7 4-4A10 10 0 0 0 12 2Z' }),
+            ...[[6.5,12],[9,7.5],[14,7],[17.5,10.5]].map(([cx, cy]) => h('circle', { key: cx, cx, cy, r: 1.3, fill: 'currentColor', stroke: 'none' })),
+          ])),
           paperOpen ? h('div', { className: 'beat-papers', key: 'papers', role: 'menu', 'aria-label': '底色主题' }, PAPERS.map(([name, label]) => h('button', {
             key: name, type: 'button', className: 'beat-paper-swatch', 'data-paper': name,
             title: label, 'aria-label': label, onClick: () => choosePaper(name),
@@ -2878,13 +2907,17 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
             h('div', { key: 's' }, '还没有可体检的章节。'),
           ])
         } else {
-          const chapterOptions = allChapters.map((entry) => h('option', { key: entry.chapter, value: String(entry.chapter) }, `第 ${entry.chapter} 章${entry.title ? ` ${entry.title}` : ''}`))
+          const chapterOptions = allChapters.map((entry) => {
+            const label = `第 ${entry.chapter} 章`
+            const title = entry.title && entry.title !== label ? `${label} ${entry.title}` : label
+            return h('option', { key: entry.chapter, value: String(entry.chapter) }, title)
+          })
           body = h('div', { className: 'beat-hl', key: 'health', role: 'tabpanel' }, [
             h('div', { className: 'beat-hl-head', key: 'head' }, [
               h('div', { className: 'beat-hl-title', key: 'title' }, chapter ? `第 ${chapter} 章` : '全书体检'),
               h('div', { className: 'beat-hl-chapter', key: 'chapter' }, hl.textAvailable === false ? '正文不可读' : '只读检查 · 不改账本'),
               h('span', { className: 'beat-spacer', key: 'sp' }),
-              chapterOptions.length > 0 ? h('select', {
+              chapterOptions.length > 1 ? h('select', {
                 className: 'beat-hl-select', key: 'select', value: String(chapter ?? ''),
                 onChange: (event) => { const next = Number(event.target.value); if (Number.isInteger(next)) loadHealth(next, true) },
                 'aria-label': '选择要体检的章节',
@@ -2894,14 +2927,15 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
               h('div', { className: 'beat-hl-stat', key: 'b' }, [h('b', { key: 'n' }, formatNumber(counts.block)), h('span', { key: 's' }, '阻断')]),
               h('div', { className: 'beat-hl-stat', key: 'w' }, [h('b', { key: 'n' }, formatNumber(counts.warn)), h('span', { key: 's' }, '提醒')]),
               h('div', { className: 'beat-hl-stat', key: 'i' }, [h('b', { key: 'n' }, formatNumber(counts.info)), h('span', { key: 's' }, '提示')]),
-              h('div', { className: 'beat-hl-level', key: 'l' }, level === 'block' ? '需要处理' : level === 'warn' ? '建议看一眼' : '这一章很干净'),
+              h('div', { className: 'beat-hl-level', key: 'l' }, level === 'block' ? '需要处理' : level === 'warn' ? '建议看一眼' : hl.textAvailable === false ? '检查未完成' : counts.info ? '有提示' : '这一章很干净'),
             ]),
             h('div', { className: 'beat-hl-checks', key: 'checks' }, HEALTH_CHECKS.map(([code, label]) => {
               const issue = (hl.issues ?? []).find((entry) => entry.code === code)
+              const skipped = hl.textAvailable === false && (code === 'DRIFT' || code === 'UNSEGMENTED')
               return h('div', { className: 'beat-hl-check', key: code, 'data-sev': issue?.severity ?? 'ok' }, [
                 h('span', { className: 'beat-hl-check-dot', key: 'dot' }),
                 h('span', { className: 'beat-hl-check-l', key: 'l' }, label),
-                h('span', { className: 'beat-hl-check-n', key: 'n' }, issue ? formatNumber(issue.count) : '通过'),
+                h('span', { className: 'beat-hl-check-n', key: 'n' }, issue ? formatNumber(issue.count) : skipped ? '未检查' : '通过'),
               ])
             })),
             chapterOptions.length === 0 ? h('div', { className: 'beat-empty', key: 'empty' }, '还没有章节可以体检。') : null,
@@ -2914,17 +2948,19 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                 ]),
                 ...(issue.items ?? []).slice(0, 3).map((item) => h('div', { className: 'beat-hl-item', key: item.id }, [
                   h('div', { className: 'beat-hl-item-t', key: 't' }, item.title ?? item.id),
-                  h('div', { className: 'beat-hl-item-d', key: 'd' }, item.detail ?? ''),
+                  h('div', { className: 'beat-hl-item-d', key: 'd' }, DECISION_ISSUES.has(issue.code)
+                    ? (item.detail ?? '').replace(` · ${item.id}`, '') : item.detail ?? ''),
                 ])),
                 h('button', {
                   className: 'beat-hl-action', key: 'action', type: 'button',
                   onClick: () => {
                     setActiveTab('map')
+                    setFilter('all')
                     if (chapter) setOpen(chapter)
-                    const first = (issue.items ?? [])[0]?.id
-                    if (typeof first === 'string' && first.startsWith('b')) setSelected(first)
+                    const first = issue.items?.[0]?.id
+                    setSelected(DECISION_ISSUES.has(issue.code) ? first ?? null : null)
                   },
-                }, `${issue.action ?? '去处理'} →`),
+                }, DECISION_ISSUES.has(issue.code) ? '查看对应决策' : '查看章节'),
               ]))),
             hl.textAvailable === false ? h('div', { className: 'beat-hl-note', key: 'note' }, '本章正文不可读，已跳过漂移与未登记区间检查。') : null,
             h('div', { className: 'beat-hl-foot', key: 'foot' }, '体检只读：不写账本、不改正文。'),
@@ -3030,18 +3066,19 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       ])
     }
 
-    function BeatOpenButton({ open }) {
+    function BeatOpenButton({ open, dock = false }) {
       return h('button', {
         type: 'button',
         title: '打开拍板台 · 选择模式、回看和改选',
-        'aria-label': '打开拍板台',
+        'aria-label': dock ? '打开拍板台选择模式' : '打开拍板台',
         onClick: () => {
           try { open?.() } catch (error) { console.error('[novel-beat] openTab 失败', error) }
         },
         style: {
           height: 28,
-          marginRight: 6,
-          padding: '0 11px',
+          marginRight: dock ? 0 : 6,
+          padding: dock ? '0 9px' : '0 11px',
+          whiteSpace: 'nowrap',
           borderRadius: 14,
           border: '1px solid color-mix(in srgb, currentColor 20%, transparent)',
           background: 'transparent',
@@ -3053,7 +3090,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
           alignItems: 'center',
           gap: 5,
         },
-      }, [h(FlagIcon, { key: 'icon', size: 14 }), '拍板台'])
+      }, [h(FlagIcon, { key: 'icon', size: 14 }), dock ? '选择模式' : '拍板台'])
     }
 
     /**
@@ -3153,6 +3190,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
       async apply(ctx) {
         let remote = null
         let dispose = null
+        let openPanel = null
         try {
           // $mount() is async and returns a disposer; the callable service is
           // ctx.get('remote.<service>'), exactly like PUA's remote.puaConfig.
@@ -3178,6 +3216,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
         ctx.slots.inject('conversation.input.dock', () => ctx.slots.register(
           { name: 'conversation.input.dock', id: 'dsh-novel-beat-segments', order: 40, label: '拍板台' },
           (props) => h(BeatSegmentBar, {
+            open: openPanel,
             key: sessionIdOf(props?.sessionId ?? props?.session?.sessionId),
             sessionId: props?.sessionId ?? props?.session?.sessionId,
             remote,
@@ -3203,6 +3242,9 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
               console.warn('[novel-beat] 宿主右栏服务缺失，不注册拍板台页签。')
               return
             }
+            const open = () => right.openTab(TAB_KIND)
+            openPanel = open
+            scoped.effect(() => () => { if (openPanel === open) openPanel = null })
             scoped.effect(() => tabs.register({
               id: TAB_ID,
               kind: TAB_KIND,
@@ -3225,11 +3267,7 @@ body .beat-root[data-paper="ye"] .beat-paper-swatch[data-paper="ye"]{border-colo
                 name: 'conversation.session.header.utilities',
                 id: 'dsh-novel-beat-open',
                 order: 35,
-                inject: () => ({
-                  open: () => {
-                    try { right.openTab(TAB_KIND) } catch (error) { console.error('[novel-beat] openTab 失败', error) }
-                  },
-                }),
+                inject: () => ({ open }),
               },
               BeatOpenButton,
             )), 'novel-beat: header button')
